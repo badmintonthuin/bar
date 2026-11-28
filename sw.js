@@ -1,6 +1,6 @@
 // Garde une copie de l'application sur l'appareil pour qu'elle s'ouvre même sans réseau.
 // Les demandes au serveur (Apps Script) ne passent pas par ici.
-const CACHE = 'bar-v0.2.1';
+const CACHE = 'bar-v0.2.2';
 const FICHIERS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/pwa-192x192.png', 'icons/apple-touch-icon.png'];
 
@@ -22,7 +22,8 @@ self.addEventListener('fetch', e => {
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 4000);
-      const rep = await fetch(e.request, { signal: ctrl.signal });
+      // no-cache : redemande toujours au serveur s'il y a une version plus récente
+      const rep = await fetch(e.request, { signal: ctrl.signal, cache: 'no-cache' });
       clearTimeout(t);
       if (rep.ok) (await caches.open(CACHE)).put(e.request, rep.clone());
       return rep;
