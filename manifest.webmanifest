@@ -1,0 +1,16 @@
+{
+  "name": "Bar – Badminton Club Thuin",
+  "short_name": "Bar BC",
+  "description": "Caisse du bar du club : Thuin et Thuillies",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f5",
+  "theme_color": "#0b5d4b",
+  "icons": [
+    { "src": "icons/pwa-192x192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/pwa-512x512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/pwa-maskable-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

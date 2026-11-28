@@ -1,0 +1,597 @@
+/* Bar Badminton Club – application (prototype v0.1)
+ * Une seule page, sans outil de construction : ce fichier est servi tel quel.
+ */
+'use strict';
+
+const CFG = window.BAR_CONFIG || {};
+const VERSION = '0.1.0';
+const LIEUX = ['Thuin', 'Thuillies'];
+const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
+
+/* ---------------- État ---------------- */
+
+const S = {
+  screen: 'loading',          // loading | login | pending | blocked | main | config
+  session: lire(K.session),
+  user: null,
+  data: lire(K.cache),        // dernier chargement (produits, clients, stocks…)
+  queue: lire(K.queue) || [], // ventes validées pas encore reçues par le serveur
+  failed: lire(K.failed) || [], // ventes refusées par le serveur (à refaire)
+  sale: lire(K.draft) || nouvelleVente(),
+  ui: { category: null, search: '', clientSearch: '', cartOpen: false, menuOpen: false, modal: null, busy: false, loginError: '' },
+  netFail: false,
+  envoyees: [],               // ventes envoyées depuis le dernier chargement (stock affiché)
+  toast: null,
+  installPrompt: null,
+};
+
+function nouvelleVente(base) {
+  const auj = new Date();
+  return {
+    date: aujourdhui(),
+    location: (base && base.location) || (auj.getDay() === 5 ? 'Thuillies' : 'Thuin'),
+    clientId: null,
+    items: {},
+    payment: null,
+    step: 'details',
+  };
+}
+
+/* ---------------- Outils ---------------- */
+
+function lire(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
+function ecrire(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* stockage plein */ } }
+function aujourdhui() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+const fmtEuro = new Intl.NumberFormat('fr-BE', { style: 'currency', currency: 'EUR' });
+function euro(n) { return fmtEuro.format(n || 0); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function sansAccent(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+function dateFr(iso) { const [y, m, d] = iso.split('-'); return d + '/' + m + '/' + y; }
+function idVente() { return 's_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8); }
+function enLigne() { return navigator.onLine && !S.netFail; }
+const ROLES = { master: 'Administrateur Master', admin: 'Administrateur', volunteer: 'Serveur / Bénévole', pending: 'En attente' };
+
+function sauverVente() { ecrire(K.draft, S.sale); }
+function client() { return S.data && S.data.clients.find(c => c.id === S.sale.clientId) || null; }
+function estExterne(c) { return !!c && (c.id === 'c_ext' || sansAccent(c.name) === 'externe'); }
+function produit(id) { return S.data && S.data.products.find(p => p.id === id); }
+function prix(p) { return estExterne(client()) ? p.price2 : p.price1; }
+function actifIci(p) { return S.sale.location === 'Thuin' ? p.activeThuin : p.activeThuillies; }
+function stockDe(id) {
+  const s = S.data && S.data.stock && S.data.stock[id];
+  if (!s) return null;
+  const lieu = S.sale.location;
+  const min = lieu === 'Thuin' ? s.minThuin : s.minThuillies;
+  // Stock du serveur, moins les ventes faites sur cet appareil depuis le dernier chargement
+  let qte = s[lieu] || 0;
+  S.envoyees.concat(S.queue).forEach(v => {
+    if (v.location === lieu) v.lines.forEach(l => { if (l.product_id === id) qte -= l.quantity; });
+  });
+  return { qte: qte, bas: min != null && qte < min };
+}
+function lignesPanier() {
+  return Object.keys(S.sale.items).filter(id => S.sale.items[id] > 0 && produit(id)).map(id => {
+    const p = produit(id), q = S.sale.items[id];
+    return { p: p, q: q, st: Math.round(prix(p) * q * 100) / 100 };
+  });
+}
+function totalPanier() { return Math.round(lignesPanier().reduce((t, l) => t + l.st, 0) * 100) / 100; }
+function nbArticles() { return lignesPanier().reduce((t, l) => t + l.q, 0); }
+
+/* ---------------- Serveur ---------------- */
+
+class ErreurApi extends Error { constructor(code, message) { super(message); this.code = code; } }
+
+async function api(action, corps, delai) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), delai || 25000);
+  let rep, data;
+  try {
+    rep = await fetch(CFG.API_URL, {
+      method: 'POST',
+      // text/plain : évite une vérification préalable que Apps Script ne sait pas gérer
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action: action, session: S.session }, corps || {})),
+      signal: ctrl.signal,
+      redirect: 'follow',
+    });
+    data = await rep.json();
+  } catch (e) {
+    S.netFail = true;
+    throw new ErreurApi('NETWORK', 'Pas de réseau');
+  } finally {
+    clearTimeout(t);
+  }
+  S.netFail = false;
+  if (data.session) { S.session = data.session; ecrire(K.session, data.session); }
+  if (data.user) S.user = data.user;
+  if (!data.ok) throw new ErreurApi(data.error || 'SERVER', data.message || 'Erreur du serveur');
+  return data;
+}
+
+function erreurSession(e) {
+  if (e.code === 'AUTH_REQUIRED' || e.code === 'AUTH_EXPIRED' || e.code === 'AUTH_INVALID') {
+    S.session = null; ecrire(K.session, null); S.screen = 'login';
+    S.ui.loginError = e.message; render(); return true;
+  }
+  if (e.code === 'BLOCKED') { S.session = null; ecrire(K.session, null); S.screen = 'blocked'; render(); return true; }
+  if (e.code === 'PENDING') { S.screen = 'pending'; render(); return true; }
+  return false;
+}
+
+async function charger(silencieux) {
+  try {
+    const d = await api('bootstrap');
+    if (d.pending) { S.screen = 'pending'; render(); return; }
+    S.data = d; S.envoyees = []; ecrire(K.cache, S.data);
+    if (S.screen !== 'main') S.screen = 'main';
+    if (!S.ui.category || S.data.categories.indexOf(S.ui.category) < 0) S.ui.category = S.data.categories[0] || null;
+    render();
+  } catch (e) {
+    if (erreurSession(e)) return;
+    if (S.data) { S.screen = 'main'; render(); } // on continue avec le dernier chargement
+    else if (!silencieux) { S.screen = 'main'; render(); }
+  }
+}
+
+/* ---------------- Connexion Google ---------------- */
+
+function preparerGoogle(essai) {
+  const zone = document.getElementById('gbtn');
+  if (!zone) return;
+  if (!(window.google && google.accounts && google.accounts.id)) {
+    if ((essai || 0) > 50) { S.ui.loginError = 'Impossible de charger la connexion Google. Vérifiez le réseau.'; render(); return; }
+    setTimeout(() => preparerGoogle((essai || 0) + 1), 200);
+    return;
+  }
+  google.accounts.id.initialize({
+    client_id: CFG.GOOGLE_CLIENT_ID,
+    callback: surIdentifiantGoogle,
+    ux_mode: 'popup',
+    cancel_on_tap_outside: true,
+  });
+  google.accounts.id.renderButton(zone, { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill', locale: 'fr', width: 260 });
+}
+
+async function surIdentifiantGoogle(r) {
+  S.ui.busy = true; S.ui.loginError = ''; render();
+  try {
+    const d = await api('login', { idToken: r.credential });
+    S.session = d.session; ecrire(K.session, d.session); S.user = d.user;
+    S.ui.busy = false;
+    if (d.user.role === 'pending') { S.screen = 'pending'; render(); return; }
+    S.screen = S.data ? 'main' : 'loading'; render();
+    await charger();
+    envoyerFile();
+  } catch (e) {
+    S.ui.busy = false;
+    if (e.code === 'BLOCKED') { S.screen = 'blocked'; render(); return; }
+    S.ui.loginError = e.code === 'NETWORK' ? 'Pas de réseau : la connexion demande Internet.' : e.message;
+    render();
+  }
+}
+
+function deconnecter(force) {
+  if (S.queue.length && !force) {
+    S.ui.modal = { type: 'logout' }; S.ui.menuOpen = false; render(); return;
+  }
+  S.session = null; S.user = null; ecrire(K.session, null);
+  try { google.accounts.id.disableAutoSelect(); } catch (e) { /* pas chargé */ }
+  S.ui.modal = null; S.ui.menuOpen = false; S.screen = 'login'; render();
+}
+
+/* ---------------- Ventes ---------------- */
+
+async function validerVente() {
+  const c = client();
+  const lignes = lignesPanier();
+  if (!c || !lignes.length || !S.sale.payment || S.ui.busy) return;
+  const vente = {
+    id: idVente(), date: S.sale.date, location: S.sale.location, client_id: c.id,
+    payment_method: S.sale.payment, lines: lignes.map(l => ({ product_id: l.p.id, quantity: l.q })),
+    total: totalPanier(), client_name: c.name,
+  };
+  S.ui.busy = true; render();
+  try {
+    await api('createSale', { sale: vente });
+    S.envoyees.push(vente);
+    finVente(vente, 'Vente enregistrée · ' + euro(vente.total), 'ok');
+    setTimeout(() => charger(true), 1500);
+  } catch (e) {
+    if (e.code === 'NETWORK' || e.code === 'BUSY' || ['AUTH_REQUIRED', 'AUTH_EXPIRED', 'AUTH_INVALID'].indexOf(e.code) >= 0) {
+      // Filet de sécurité : la vente est gardée sur l'appareil et renvoyée automatiquement.
+      vente.offline = e.code === 'NETWORK';
+      S.queue.push(vente); ecrire(K.queue, S.queue);
+      finVente(vente, e.code === 'NETWORK' || e.code === 'BUSY'
+        ? 'Pas de réseau : vente gardée sur l\'appareil, envoi automatique dès que possible'
+        : 'Session expirée : vente gardée sur l\'appareil, reconnectez-vous pour l\'envoyer', 'warn');
+      erreurSession(e);
+    } else {
+      S.ui.busy = false;
+      if (!erreurSession(e)) notifier(e.message, 'error');
+    }
+  }
+}
+
+function finVente(vente, message, type) {
+  S.sale = nouvelleVente(S.sale); S.sale.date = vente.date; S.sale.location = vente.location;
+  sauverVente();
+  S.ui.busy = false; S.ui.cartOpen = false; S.ui.clientSearch = ''; S.ui.search = '';
+  notifier(message, type);
+}
+
+let envoiEnCours = false;
+async function envoyerFile() {
+  if (envoiEnCours || !S.queue.length || !S.session) return;
+  envoiEnCours = true; render();
+  try {
+    while (S.queue.length) {
+      const v = S.queue[0];
+      try {
+        await api('createSale', { sale: v });
+        S.envoyees.push(S.queue.shift()); ecrire(K.queue, S.queue);
+      } catch (e) {
+        if (e.code === 'NETWORK' || e.code === 'BUSY') break;
+        if (erreurSession(e)) break;
+        // Refus définitif (ex. client supprimé) : mise de côté, visible à l'écran
+        S.failed.push(Object.assign({}, v, { error: e.message })); ecrire(K.failed, S.failed);
+        S.queue.shift(); ecrire(K.queue, S.queue);
+      }
+    }
+    if (!S.queue.length) notifier('Toutes les ventes en attente sont envoyées', 'ok');
+  } finally {
+    envoiEnCours = false; render();
+  }
+}
+
+async function creerClient(nom) {
+  nom = String(nom || '').replace(/\s+/g, ' ').trim();
+  if (nom.length < 2) { notifier('Nom trop court', 'error'); return; }
+  S.ui.busy = true; render();
+  try {
+    const d = await api('createClient', { name: nom });
+    if (!S.data.clients.find(c => c.id === d.client.id)) S.data.clients.push(d.client);
+    ecrire(K.cache, S.data);
+    S.sale.clientId = d.client.id; sauverVente();
+    S.ui.modal = null; S.ui.busy = false; S.ui.clientSearch = '';
+    notifier(d.existing ? 'Ce client existait déjà : il est sélectionné' : 'Client « ' + d.client.name + ' » créé', 'ok');
+  } catch (e) {
+    S.ui.busy = false;
+    if (erreurSession(e)) return;
+    notifier(e.code === 'NETWORK' ? 'Pas de réseau : création de client impossible. Choisissez un client existant.' : e.message, 'error');
+  }
+}
+
+/* ---------------- Notifications ---------------- */
+
+let minuterieToast;
+function notifier(message, type) {
+  S.toast = { message: message, type: type || 'info' };
+  clearTimeout(minuterieToast);
+  minuterieToast = setTimeout(() => { S.toast = null; render(); }, type === 'error' ? 6000 : 3500);
+  render();
+}
+
+/* ---------------- Affichage ---------------- */
+
+function render() {
+  const app = document.getElementById('app');
+  const actif = document.activeElement;
+  const focus = actif && actif.id ? { id: actif.id, deb: actif.selectionStart, fin: actif.selectionEnd } : null;
+
+  let html;
+  switch (S.screen) {
+    case 'config': html = vueConfig(); break;
+    case 'login': html = vueConnexion(); break;
+    case 'pending': html = vueAttente(); break;
+    case 'blocked': html = vueBloque(); break;
+    case 'main': html = S.data ? vuePrincipale() : vueSansDonnees(); break;
+    default: html = '<div class="center-screen"><div class="spinner"></div></div>';
+  }
+  app.innerHTML = html + vueModal() + vueToast();
+
+  if (S.screen === 'login') preparerGoogle();
+  if (focus) {
+    const el = document.getElementById(focus.id);
+    if (el) { el.focus(); try { el.setSelectionRange(focus.deb, focus.fin); } catch (e) { /* type date */ } }
+  }
+}
+
+function vueConfig() {
+  return `<div class="center-screen"><div class="card narrow">
+    <h1>Configuration incomplète</h1>
+    <p>Ouvrez le fichier <code>config.js</code> et collez l'adresse Apps Script et l'identifiant Google (guide, étape 5).</p>
+  </div></div>`;
+}
+
+function vueConnexion() {
+  return `<div class="center-screen login">
+    <div class="card narrow">
+      <img src="icons/icon.svg" alt="" class="logo">
+      <h1>Bar du club</h1>
+      <p class="muted">${esc(CFG.CLUB_NAME || '')}</p>
+      ${S.queue.length ? `<p class="note warn">${S.queue.length} vente(s) en attente d'envoi sur cet appareil : elles partiront après la connexion.</p>` : ''}
+      <div id="gbtn" class="gbtn" ${S.ui.busy ? 'hidden' : ''}></div>
+      ${S.ui.busy ? '<div class="spinner"></div><p class="muted">Connexion…</p>' : ''}
+      ${S.ui.loginError ? `<p class="note error">${esc(S.ui.loginError)}</p>` : ''}
+      <p class="small muted">Connexion avec votre compte Google. Vous resterez connecté ${30} jours sur cet appareil.</p>
+    </div>
+  </div>`;
+}
+
+function vueAttente() {
+  return `<div class="center-screen"><div class="card narrow">
+    <h1>Compte en attente</h1>
+    <p>Bonjour ${esc(S.user && S.user.name || '')}. Votre compte <strong>${esc(S.user && S.user.email || '')}</strong> doit être validé par un administrateur avant de pouvoir encaisser.</p>
+    <div class="row gap"><button class="btn primary" data-act="recheck" ${S.ui.busy ? 'disabled' : ''}>Vérifier à nouveau</button>
+    <button class="btn ghost" data-act="logout">Se déconnecter</button></div>
+  </div></div>`;
+}
+
+function vueBloque() {
+  return `<div class="center-screen"><div class="card narrow">
+    <h1>Compte bloqué</h1><p>Ce compte ne peut pas utiliser l'application. Contactez un administrateur du club.</p>
+    <button class="btn ghost" data-act="tologin">Retour</button></div></div>`;
+}
+
+function vueSansDonnees() {
+  return `<div class="center-screen"><div class="card narrow">
+    <h1>Pas de réseau</h1><p>Le premier chargement de l'application demande une connexion Internet.</p>
+    <button class="btn primary" data-act="reload">Réessayer</button></div></div>`;
+}
+
+function vueEntete() {
+  const u = S.user || {};
+  const etat = enLigne()
+    ? `<span class="pill ok" title="Connecté au serveur">● En ligne</span>`
+    : `<span class="pill off" title="Pas de réseau">● Hors ligne</span>`;
+  return `<header class="topbar">
+    <div class="brand"><img src="icons/icon.svg" alt=""><span>Bar</span></div>
+    <div class="top-right">${etat}
+      <button class="userbtn" data-act="menu" aria-label="Menu">${esc((u.name || u.email || '?').slice(0, 1).toUpperCase())}</button>
+      ${S.ui.menuOpen ? `<div class="menu">
+        <div class="menu-head"><strong>${esc(u.name || '')}</strong><span>${esc(u.email || '')}</span><span class="tag">${esc(ROLES[u.role] || u.role || '')}</span></div>
+        <button data-act="refresh">Recharger les produits et stocks</button>
+        ${S.installPrompt ? '<button data-act="install">Installer l\'application</button>' : ''}
+        <button data-act="logout">Se déconnecter</button>
+        <div class="menu-foot">Version ${VERSION}</div>
+      </div>` : ''}
+    </div>
+  </header>`;
+}
+
+function vueBandeaux() {
+  let h = '';
+  if (S.queue.length) {
+    h += `<div class="banner warn"><span>⏳ <strong>${S.queue.length} vente${S.queue.length > 1 ? 's' : ''} en attente d'envoi</strong> · gardée${S.queue.length > 1 ? 's' : ''} sur cet appareil</span>
+      <button class="btn small" data-act="flush" ${envoiEnCours ? 'disabled' : ''}>${envoiEnCours ? 'Envoi…' : 'Envoyer maintenant'}</button></div>`;
+  }
+  if (S.failed.length) {
+    h += `<div class="banner error"><span>⚠️ <strong>${S.failed.length} vente${S.failed.length > 1 ? 's' : ''} refusée${S.failed.length > 1 ? 's' : ''}</strong> par le serveur</span>
+      <button class="btn small" data-act="showfailed">Voir</button></div>`;
+  }
+  if (S.data && S.data.capacity && S.data.capacity.warn) {
+    h += `<div class="banner warn"><span>Le fichier approche de la limite de Google Sheets (${Math.round(S.data.capacity.cells / 1e5) / 10} millions de cellules sur 10). Pensez à créer la nouvelle saison.</span></div>`;
+  }
+  return h;
+}
+
+function vuePrincipale() {
+  const corps = S.sale.step === 'details' ? vueDetails() : vueCatalogue();
+  return `${vueEntete()}${vueBandeaux()}
+    <main class="layout ${S.sale.step === 'catalog' ? 'with-cart' : ''}">
+      <section class="content">${corps}</section>
+      ${S.sale.step === 'catalog' ? `<aside class="cart ${S.ui.cartOpen ? 'open' : ''}">${vuePanier()}</aside>` : ''}
+    </main>
+    ${S.sale.step === 'catalog' ? vueBarreMobile() : ''}`;
+}
+
+function vueDetails() {
+  const c = client();
+  const recherche = sansAccent(S.ui.clientSearch);
+  const speciaux = S.data.clients.filter(x => x.id === 'c_ext' || x.id === 'c_club');
+  const autres = S.data.clients.filter(x => x.id !== 'c_ext' && x.id !== 'c_club')
+    .sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  let liste = speciaux.concat(autres);
+  if (recherche) liste = liste.filter(x => sansAccent(x.name).indexOf(recherche) >= 0);
+  const enligne = enLigne();
+  return `<div class="card details">
+    <h2>Nouvelle vente</h2>
+    <div class="grid2">
+      <label class="field"><span>Date</span><input type="date" id="f-date" value="${esc(S.sale.date)}" data-change="date"></label>
+      <div class="field"><span>Lieu</span><div class="seg">
+        ${LIEUX.map(l => `<button class="${S.sale.location === l ? 'on' : ''}" data-act="loc" data-v="${l}">${l}</button>`).join('')}
+      </div></div>
+    </div>
+    <div class="field"><span>Client <em>obligatoire</em></span>
+      ${c ? `<div class="chosen"><div><strong>${esc(c.name)}</strong>${estExterne(c) ? '<span class="tag amber">Tarif 2</span>' : '<span class="tag">Tarif 1</span>'}</div>
+        <button class="btn ghost small" data-act="clearclient">Changer</button></div>` : `
+      <div class="row gap">
+        <input type="search" id="f-client" placeholder="Rechercher un client…" value="${esc(S.ui.clientSearch)}" data-input="clientSearch" autocomplete="off">
+        <button class="btn" data-act="newclient" ${enligne ? '' : 'disabled title="Demande le réseau"'}>+ Nouveau</button>
+      </div>
+      ${enligne ? '' : '<p class="small muted">Sans réseau, seuls les clients existants peuvent être choisis.</p>'}
+      <div class="clientlist">
+        ${liste.slice(0, 60).map(x => `<button class="client ${estExterne(x) ? 'ext' : ''}" data-act="pickclient" data-id="${esc(x.id)}">
+          <span>${esc(x.name)}</span>${estExterne(x) ? '<span class="tag amber">Tarif 2</span>' : ''}</button>`).join('')}
+        ${!liste.length ? `<p class="muted small">Aucun client trouvé.${enligne && S.ui.clientSearch ? ` <button class="link" data-act="newclient">Créer « ${esc(S.ui.clientSearch)} »</button>` : ''}</p>` : ''}
+      </div>`}
+    </div>
+    <div class="row end"><button class="btn primary big" data-act="tocatalog" ${c ? '' : 'disabled'}>Continuer vers les produits →</button></div>
+  </div>`;
+}
+
+function vueCatalogue() {
+  const c = client();
+  const cats = S.data.categories;
+  const q = sansAccent(S.ui.search);
+  let produits = S.data.products.filter(actifIci);
+  if (q) produits = produits.filter(p => sansAccent(p.name).indexOf(q) >= 0);
+  else produits = produits.filter(p => p.category === S.ui.category);
+  return `<div class="salebar">
+      <div><strong>${esc(c ? c.name : '')}</strong> ${estExterne(c) ? '<span class="tag amber">Tarif 2</span>' : ''}
+      <span class="muted">· ${S.sale.location} · ${dateFr(S.sale.date)}</span></div>
+      <button class="btn ghost small" data-act="todetails">Modifier</button>
+    </div>
+    <div class="toolbar">
+      <div class="tabs">${cats.map(k => `<button class="${!q && S.ui.category === k ? 'on' : ''}" data-act="cat" data-v="${esc(k)}">${esc(k)}</button>`).join('')}</div>
+      <input type="search" id="f-search" placeholder="Rechercher…" value="${esc(S.ui.search)}" data-input="search" autocomplete="off">
+    </div>
+    <div class="products">
+      ${produits.map(p => {
+        const s = stockDe(p.id), q2 = S.sale.items[p.id] || 0;
+        return `<div class="product ${q2 ? 'in' : ''}">
+          <button class="pmain" data-act="add" data-id="${esc(p.id)}">
+            <span class="pname">${esc(p.name)}</span>
+            <span class="pprice">${euro(prix(p))}</span>
+            ${s ? `<span class="pstock ${s.bas ? 'low' : ''}">Stock : ${s.qte}${s.bas ? ' · bas' : ''}</span>` : ''}
+          </button>
+          <div class="qty">
+            <button data-act="minus" data-id="${esc(p.id)}" ${q2 ? '' : 'disabled'} aria-label="Retirer">−</button>
+            <span>${q2}</span>
+            <button data-act="add" data-id="${esc(p.id)}" aria-label="Ajouter">+</button>
+          </div>
+        </div>`;
+      }).join('') || '<p class="muted">Aucun produit actif ici pour cette recherche.</p>'}
+    </div>`;
+}
+
+function vuePanier() {
+  const lignes = lignesPanier();
+  const total = totalPanier();
+  const modes = (S.data.paymentMethods || []);
+  return `<div class="cart-inner">
+    <div class="cart-head"><h2>Panier</h2><button class="btn ghost small mobile-only" data-act="closecart">Fermer</button></div>
+    ${lignes.length ? `<ul class="lines">${lignes.map(l => `<li>
+        <div class="lname">${esc(l.p.name)}<span class="muted small">${euro(prix(l.p))} × ${l.q}</span></div>
+        <div class="qty small"><button data-act="minus" data-id="${esc(l.p.id)}">−</button><span>${l.q}</span><button data-act="add" data-id="${esc(l.p.id)}">+</button></div>
+        <div class="lsub">${euro(l.st)}</div></li>`).join('')}</ul>` : '<p class="muted empty">Touchez un produit pour l\'ajouter.</p>'}
+    <div class="total"><span>Total</span><strong>${euro(total)}</strong></div>
+    <div class="pay"><span class="small muted">Paiement</span>
+      <div class="paygrid">${modes.map(m => `<button class="${S.sale.payment === m ? 'on' : ''} ${sansAccent(m) === 'impaye' ? 'unpaid' : ''}" data-act="pay" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div>
+    </div>
+    <button class="btn primary big full" data-act="validate" ${lignes.length && S.sale.payment && !S.ui.busy ? '' : 'disabled'}>
+      ${S.ui.busy ? 'Enregistrement…' : (S.sale.payment ? 'Valider la vente' : 'Choisissez le paiement')}</button>
+    ${lignes.length ? '<button class="link danger" data-act="askclear">Vider le panier</button>' : ''}
+  </div>`;
+}
+
+function vueBarreMobile() {
+  const n = nbArticles();
+  return `<div class="mobilebar"><button class="btn primary big full" data-act="opencart">
+    <span>Panier · ${n} article${n > 1 ? 's' : ''}</span><strong>${euro(totalPanier())}</strong></button></div>`;
+}
+
+function vueModal() {
+  const m = S.ui.modal;
+  if (!m) return '';
+  let c = '';
+  if (m.type === 'newclient') {
+    c = `<h2>Nouveau client</h2>
+      <label class="field"><span>Nom</span><input id="f-newclient" value="${esc(m.name || '')}" data-input="modalName" maxlength="60" autocomplete="off"></label>
+      <div class="row end gap"><button class="btn ghost" data-act="closemodal">Annuler</button>
+      <button class="btn primary" data-act="createclient" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Création…' : 'Créer'}</button></div>`;
+  } else if (m.type === 'logout') {
+    c = `<h2>Ventes pas encore envoyées</h2>
+      <p>${S.queue.length} vente(s) sont gardées sur cet appareil. Restez connecté pour qu'elles partent automatiquement dès que le réseau revient.</p>
+      <div class="row end gap"><button class="btn primary" data-act="closemodal">Rester connecté</button>
+      <button class="btn ghost danger" data-act="forcelogout">Me déconnecter quand même</button></div>`;
+  } else if (m.type === 'clear') {
+    c = `<h2>Vider le panier ?</h2><div class="row end gap"><button class="btn ghost" data-act="closemodal">Non</button>
+      <button class="btn primary" data-act="clearcart">Oui, vider</button></div>`;
+  } else if (m.type === 'failed') {
+    c = `<h2>Ventes refusées</h2><p class="small muted">Le serveur a refusé ces ventes. Notez-les puis refaites-les si nécessaire.</p>
+      <ul class="failed">${S.failed.map(v => `<li><strong>${dateFr(v.date)} · ${esc(v.location)} · ${esc(v.client_name || v.client_id)}</strong> · ${euro(v.total)} · ${esc(v.payment_method)}<br>
+        <span class="small">${v.lines.map(l => { const p = produit(l.product_id); return esc(p ? p.name : l.product_id) + ' × ' + l.quantity; }).join(', ')}</span><br>
+        <span class="small error-text">${esc(v.error)}</span></li>`).join('')}</ul>
+      <div class="row end gap"><button class="btn ghost" data-act="closemodal">Fermer</button><button class="btn danger" data-act="clearfailed">Effacer la liste</button></div>`;
+  }
+  return `<div class="overlay" data-act="closemodal-bg"><div class="modal" role="dialog">${c}</div></div>`;
+}
+
+function vueToast() {
+  return S.toast ? `<div class="toast ${S.toast.type}" role="status">${esc(S.toast.message)}</div>` : '';
+}
+
+/* ---------------- Actions ---------------- */
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el) { if (S.ui.menuOpen && !e.target.closest('.menu')) { S.ui.menuOpen = false; render(); } return; }
+  if (el.disabled) return;
+  const id = el.dataset.id, v = el.dataset.v;
+  switch (el.dataset.act) {
+    case 'menu': S.ui.menuOpen = !S.ui.menuOpen; break;
+    case 'logout': deconnecter(false); return;
+    case 'forcelogout': deconnecter(true); return;
+    case 'tologin': S.screen = 'login'; break;
+    case 'reload': S.screen = 'loading'; render(); charger(); return;
+    case 'refresh': S.ui.menuOpen = false; render(); charger().then(() => notifier('Produits et stocks rechargés', 'ok')); return;
+    case 'install': S.ui.menuOpen = false; if (S.installPrompt) { S.installPrompt.prompt(); S.installPrompt = null; } break;
+    case 'recheck': S.ui.busy = true; render(); api('ping').then(() => { S.ui.busy = false; if (S.user.role !== 'pending') { S.screen = 'loading'; render(); charger(); } else { notifier('Toujours en attente de validation', 'info'); } })
+      .catch(err => { S.ui.busy = false; if (!erreurSession(err)) notifier(err.message, 'error'); }); return;
+    case 'loc': S.sale.location = v; sauverVente(); break;
+    case 'pickclient': S.sale.clientId = id; S.ui.clientSearch = ''; sauverVente(); break;
+    case 'clearclient': S.sale.clientId = null; sauverVente(); break;
+    case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
+    case 'createclient': creerClient(S.ui.modal.name); return;
+    case 'tocatalog': S.sale.step = 'catalog'; sauverVente(); window.scrollTo(0, 0); break;
+    case 'todetails': S.sale.step = 'details'; sauverVente(); break;
+    case 'cat': S.ui.category = v; S.ui.search = ''; break;
+    case 'add': S.sale.items[id] = (S.sale.items[id] || 0) + 1; sauverVente(); break;
+    case 'minus': S.sale.items[id] = Math.max(0, (S.sale.items[id] || 0) - 1); if (!S.sale.items[id]) delete S.sale.items[id]; sauverVente(); break;
+    case 'pay': S.sale.payment = v; sauverVente(); break;
+    case 'validate': validerVente(); return;
+    case 'opencart': S.ui.cartOpen = true; break;
+    case 'closecart': S.ui.cartOpen = false; break;
+    case 'askclear': S.ui.modal = { type: 'clear' }; break;
+    case 'clearcart': S.sale.items = {}; S.sale.payment = null; S.ui.modal = null; S.ui.cartOpen = false; sauverVente(); break;
+    case 'flush': envoyerFile(); return;
+    case 'showfailed': S.ui.modal = { type: 'failed' }; break;
+    case 'clearfailed': S.failed = []; ecrire(K.failed, []); S.ui.modal = null; break;
+    case 'closemodal': S.ui.modal = null; break;
+    case 'closemodal-bg': if (e.target === el) S.ui.modal = null; else return; break;
+  }
+  render();
+});
+
+document.addEventListener('input', e => {
+  const k = e.target.dataset.input;
+  if (!k) return;
+  if (k === 'modalName') { S.ui.modal.name = e.target.value; return; } // pas de réaffichage pendant la frappe
+  S.ui[k] = e.target.value;
+  render();
+});
+
+document.addEventListener('change', e => {
+  if (e.target.dataset.change === 'date' && e.target.value) { S.sale.date = e.target.value; sauverVente(); render(); }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'f-newclient') creerClient(S.ui.modal.name);
+  if (e.key === 'Escape' && S.ui.modal) { S.ui.modal = null; render(); }
+});
+
+window.addEventListener('online', () => { S.netFail = false; render(); envoyerFile(); charger(true); });
+window.addEventListener('offline', () => render());
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installPrompt = e; });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.session && S.screen === 'main') { envoyerFile(); charger(true); }
+});
+setInterval(() => { if (S.queue.length && navigator.onLine) envoyerFile(); }, 20000);
+setInterval(() => { if (S.session && S.screen === 'main' && document.visibilityState === 'visible') charger(true); }, 5 * 60000);
+
+/* ---------------- Démarrage ---------------- */
+
+(function demarrer() {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (!CFG.API_URL || CFG.API_URL.indexOf('COLLER_ICI') === 0) { S.screen = 'config'; render(); return; }
+  if (!S.session) { S.screen = 'login'; render(); return; }
+  if (S.data) {
+    // Affiche tout de suite le dernier chargement, puis met à jour en arrière-plan
+    S.screen = 'main';
+    if (!S.ui.category) S.ui.category = S.data.categories[0] || null;
+    render();
+  }
+  charger().then(envoyerFile);
+})();
