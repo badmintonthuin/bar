@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -18,6 +18,7 @@ const S = {
   queue: lire(K.queue) || [], // ventes validées pas encore reçues par le serveur
   failed: lire(K.failed) || [], // ventes refusées par le serveur (à refaire)
   sale: lire(K.draft) || nouvelleVente(),
+  view: (lire(K.draft) && Object.keys((lire(K.draft) || {}).items || {}).length) ? 'sale' : 'home', // home | sale
   ui: { category: null, search: '', clientSearch: '', cartOpen: false, menuOpen: false, modal: null, busy: false, loginError: '' },
   netFail: false,
   envoyees: [],               // ventes envoyées depuis le dernier chargement (stock affiché)
@@ -346,7 +347,7 @@ function vueEntete() {
     ? `<span class="pill ok" title="Connecté au serveur">● En ligne</span>`
     : `<span class="pill off" title="Pas de réseau">● Hors ligne</span>`;
   return `<header class="topbar">
-    <div class="brand"><img src="icons/icon.svg" alt=""><span>Bar</span></div>
+    <button class="brand" data-act="home" title="Menu principal"><img src="icons/icon.svg" alt=""><span>Bar</span></button>
     <div class="top-right">${etat}
       <button class="userbtn" data-act="menu" aria-label="Menu">${esc((u.name || u.email || '?').slice(0, 1).toUpperCase())}</button>
       ${S.ui.menuOpen ? `<div class="menu">
@@ -376,7 +377,33 @@ function vueBandeaux() {
   return h;
 }
 
+function vueAccueil() {
+  const u = S.user || {};
+  const admin = u.role === 'master' || u.role === 'admin';
+  const tuile = (act, icone, titre, texte, classe, bientot) => `<button class="tile ${classe || ''}" data-act="${act}" ${bientot ? 'disabled' : ''}>
+      <span class="tile-icon">${icone}</span><span class="tile-text"><strong>${titre}</strong><span>${texte}</span></span>
+      ${bientot ? '<span class="soon">Bientôt</span>' : ''}</button>`;
+  const enCours = Object.keys(S.sale.items).length;
+  return `<div class="home">
+    <div class="hero"><div>
+      <h1>Bar du Badminton Club</h1>
+      <p>${esc(u.name || '')} · ${esc(u.email || '')} <span class="tag light">${esc(ROLES[u.role] || u.role || '')}</span></p>
+    </div></div>
+    <div class="tiles">
+      ${tuile('newsale', '＋', enCours ? 'Reprendre la vente' : 'Nouvelle vente', enCours ? 'Une vente commencée n\'est pas encore validée' : 'Lancer une nouvelle commande au bar', 'main')}
+      ${tuile('soon', '↺', 'Modifier / Consulter', 'Rechercher, modifier ou annuler une vente passée', '', true)}
+      ${tuile('soon', '▤', 'Ardoises en cours', 'Consulter et solder les consommations à crédit', 'wide', true)}
+    </div>
+    ${admin ? `<h3 class="section">Espace administration</h3>
+    <div class="tiles admin">
+      ${tuile('soon', '◫', 'Stocks & inventaires', 'Livraisons, pertes et état des stocks', 'wide', true)}
+      ${tuile('soon', '⚙', 'Configuration', 'Fichier de la saison, utilisateurs', 'wide', true)}
+    </div>` : ''}
+  </div>`;
+}
+
 function vuePrincipale() {
+  if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
   const corps = S.sale.step === 'details' ? vueDetails() : vueCatalogue();
   return `${vueEntete()}${vueBandeaux()}
     <main class="layout ${S.sale.step === 'catalog' ? 'with-cart' : ''}">
@@ -417,7 +444,7 @@ function vueDetails() {
         ${!liste.length ? `<p class="muted small">Aucun client trouvé.${enligne && S.ui.clientSearch ? ` <button class="link" data-act="newclient">Créer « ${esc(S.ui.clientSearch)} »</button>` : ''}</p>` : ''}
       </div>`}
     </div>
-    <div class="row end"><button class="btn primary big" data-act="tocatalog" ${c ? '' : 'disabled'}>Continuer vers les produits →</button></div>
+    <div class="row end"><button class="btn ghost big" data-act="home">← Menu</button><button class="btn primary big" data-act="tocatalog" ${c ? '' : 'disabled'}>Continuer vers les produits →</button></div>
   </div>`;
 }
 
@@ -535,6 +562,8 @@ document.addEventListener('click', e => {
     case 'clearclient': S.sale.clientId = null; sauverVente(); break;
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
+    case 'home': S.view = 'home'; S.ui.menuOpen = false; S.ui.cartOpen = false; window.scrollTo(0, 0); break;
+    case 'newsale': S.view = 'sale'; window.scrollTo(0, 0); break;
     case 'tocatalog': S.sale.step = 'catalog'; sauverVente(); window.scrollTo(0, 0); break;
     case 'todetails': S.sale.step = 'details'; sauverVente(); break;
     case 'cat': S.ui.category = v; S.ui.search = ''; break;
