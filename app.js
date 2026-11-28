@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -18,7 +18,7 @@ const S = {
   queue: lire(K.queue) || [], // ventes validées pas encore reçues par le serveur
   failed: lire(K.failed) || [], // ventes refusées par le serveur (à refaire)
   sale: lire(K.draft) || nouvelleVente(),
-  view: (lire(K.draft) && Object.keys((lire(K.draft) || {}).items || {}).length) ? 'sale' : 'home', // home | sale
+  view: 'home',               // home | sale : on arrive toujours sur le menu
   ui: { category: null, search: '', clientSearch: '', cartOpen: false, menuOpen: false, modal: null, busy: false, loginError: '' },
   netFail: false,
   envoyees: [],               // ventes envoyées depuis le dernier chargement (stock affiché)
@@ -159,7 +159,7 @@ async function surIdentifiantGoogle(r) {
   try {
     const d = await api('login', { idToken: r.credential });
     S.session = d.session; ecrire(K.session, d.session); S.user = d.user;
-    S.ui.busy = false;
+    S.ui.busy = false; S.view = 'home';
     if (d.user.role === 'pending') { S.screen = 'pending'; render(); return; }
     S.screen = S.data ? 'main' : 'loading'; render();
     await charger();

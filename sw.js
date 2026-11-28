@@ -1,6 +1,6 @@
 // Garde une copie de l'application sur l'appareil pour qu'elle s'ouvre même sans réseau.
 // Les demandes au serveur (Apps Script) ne passent pas par ici.
-const CACHE = 'bar-v0.2.0';
+const CACHE = 'bar-v0.2.1';
 const FICHIERS = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/pwa-192x192.png', 'icons/apple-touch-icon.png'];
 
