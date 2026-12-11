@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -350,6 +350,8 @@ function vueArdoises() {
 /* ---------------- Historique ---------------- */
 
 function peutModifierVentes() { return !!(S.data && S.data.permissions && S.data.permissions.modifierVentes); }
+// Ancien serveur sans ce réglage : menu visible pour tous
+function peutVoirHistorique() { return !(S.data && S.data.permissions && S.data.permissions.voirHistorique === false); }
 
 async function chargerHistorique() {
   S.hist.loading = true; S.hist.error = ''; render();
@@ -412,7 +414,7 @@ function vueHistorique() {
         ${ouvert ? `<div class="ardbody">
           <ul class="lines">${v.lines.map(l => `<li><div class="lname">${esc(l.name)}<span class="muted small">${euro(l.unit_price)} × ${l.quantity}</span></div><div></div><div class="lsub">${v.cancelled ? '' : euro(l.subtotal)}</div></li>`).join('')}</ul>
           <p class="small muted">Encodée par ${esc(v.seller)}</p>
-          ${v.cancelled ? '<p class="note">Vente annulée : voir le motif dans l\'onglet Journal du Sheet.</p>'
+          ${v.cancelled ? '<p class="note">Vente annulée (détail et motif éventuel dans l\'onglet Journal du Sheet).</p>'
             : modif ? `<div class="row gap wrap">
                 <button class="btn" data-act="histedit" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>✏️ Modifier</button>
                 <button class="btn danger" data-act="histcancel" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>Annuler la vente</button></div>`
@@ -465,7 +467,6 @@ async function enregistrerModif() {
 async function annulerVente(id, motif) {
   const v = venteDe(id);
   if (!v || S.ui.busy) return;
-  if (String(motif || '').trim().length < 3) { notifier('Indiquez le motif de l\'annulation', 'error'); return; }
   S.ui.busy = true; render();
   try {
     await api('cancelSale', { saleId: v.id, version: v.version, reason: motif });
@@ -833,7 +834,7 @@ function vueAccueil() {
     </div></div>
     <div class="tiles">
       ${tuile('newsale', '＋', enCours ? 'Reprendre la vente' : 'Nouvelle vente', enCours ? 'Une vente commencée n\'est pas encore validée' : 'Lancer une nouvelle commande au bar', 'main')}
-      ${tuile('historique', '↺', 'Modifier / Consulter', peutModifierVentes() ? 'Rechercher, modifier ou annuler une vente passée' : 'Rechercher et consulter les ventes passées', '')}
+      ${peutVoirHistorique() ? tuile('historique', '↺', peutModifierVentes() ? 'Modifier / Consulter' : 'Consulter les ventes', peutModifierVentes() ? 'Rechercher, modifier ou annuler une vente passée' : 'Rechercher et consulter les ventes passées', '') : ''}
       ${tuile('ardoises', '▤', 'Ardoises en cours', S.data && S.data.ardoises ? (() => { const v = Object.values(S.data.ardoises); return v.length + ' client' + (v.length > 1 ? 's' : '') + ' · ' + euro(v.reduce((a, b) => a + b, 0)) + ' à encaisser'; })() : 'Consulter et solder les consommations à crédit', 'wide')}
     </div>
     ${admin || peutVoirStock() ? `<h3 class="section">Espace administration</h3>
@@ -977,7 +978,7 @@ function vueModal() {
     c = `<h2>Annuler cette vente ?</h2>
       <p>${v ? esc(dateFr(v.date) + ' · ' + v.location + ' · ' + v.clientName) + ' · <strong>' + euro(v.total) + '</strong>' : ''}</p>
       <p class="small muted">La vente reste visible dans l'historique avec la mention « Annulée », son montant passe à 0 dans vos rapports et le stock est remis.</p>
-      <label class="field"><span>Motif <em>(obligatoire)</em></span><input id="f-reason" value="${esc(m.reason || '')}" data-input="modalReason" maxlength="150" autocomplete="off" placeholder="ex. erreur de client, vente encodée deux fois"></label>
+      <label class="field"><span>Motif <em>(facultatif)</em></span><input id="f-reason" value="${esc(m.reason || '')}" data-input="modalReason" maxlength="150" autocomplete="off" placeholder="ex. erreur de client, vente encodée deux fois"></label>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal">Retour</button>
       <button class="btn danger" data-act="confirmcancel" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Annulation…' : 'Annuler la vente'}</button></div>`;
   } else if (m.type === 'failed') {
