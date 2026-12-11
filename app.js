@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.4.3';
+const VERSION = '0.5.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -25,6 +25,8 @@ const S = {
   toast: null,
   installPrompt: null,
   ardoises: null,             // liste chargée depuis le serveur (écran Ardoises)
+  hist: { list: null, loading: false, error: '', search: '', loc: 'Tous', periode: '7', shown: 40, open: null },
+  edit: null,                 // vente en cours de modification (depuis l'historique)
   st: { tab: 'etat', inactifs: false, search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
   ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
 };
@@ -68,11 +70,15 @@ function idVente() { return 's_' + Date.now() + '_' + Math.random().toString(36)
 function enLigne() { return navigator.onLine && !S.netFail; }
 const ROLES = { master: 'Administrateur Master', admin: 'Administrateur', volunteer: 'Serveur / Bénévole', pending: 'En attente' };
 
-function sauverVente() { ecrire(K.draft, S.sale); }
+function sauverVente() { if (!S.edit) ecrire(K.draft, S.sale); } // une modification n'écrase pas la vente en cours
 function client() { return S.data && S.data.clients.find(c => c.id === S.sale.clientId) || null; }
 function estExterne(c) { return !!c && (c.id === 'c_ext' || sansAccent(c.name) === 'externe'); }
 function produit(id) { return S.data && S.data.products.find(p => p.id === id); }
-function prix(p) { return estExterne(client()) ? p.price2 : p.price1; }
+function prix(p) {
+  // En modification, un produit déjà présent garde son prix d'origine (sauf changement de tarif)
+  if (S.edit && S.edit.prix[p.id] !== undefined && estExterne(client()) === S.edit.externeOrig) return S.edit.prix[p.id];
+  return estExterne(client()) ? p.price2 : p.price1;
+}
 function actifIci(p) { return S.sale.location === 'Thuin' ? p.activeThuin : p.activeThuillies; }
 function stockDe(id) {
   const s = S.data && S.data.stock && S.data.stock[id];
@@ -200,6 +206,7 @@ function deconnecter(force) {
 /* ---------------- Ventes ---------------- */
 
 async function validerVente() {
+  if (S.edit) return enregistrerModif();
   const c = client();
   const lignes = lignesPanier();
   if (!c || !lignes.length || !S.sale.payment || S.ui.busy) return;
@@ -338,6 +345,138 @@ function vueArdoises() {
       </div>`;
     }).join('') || '<p class="muted empty">Aucune ardoise en cours. 🎉</p>'}
     </div>`;
+}
+
+/* ---------------- Historique ---------------- */
+
+function peutModifierVentes() { return !!(S.data && S.data.permissions && S.data.permissions.modifierVentes); }
+
+async function chargerHistorique() {
+  S.hist.loading = true; S.hist.error = ''; render();
+  try {
+    const d = await api('history');
+    S.hist.list = d.sales;
+  } catch (e) {
+    if (erreurSession(e)) return;
+    S.hist.error = e.code === 'NETWORK' ? 'L\'historique demande une connexion Internet.' : e.message;
+  }
+  S.hist.loading = false; render();
+}
+
+function venteDe(id) { return S.hist.list && S.hist.list.find(v => v.id === id); }
+
+function ventesFiltrees() {
+  const q = sansAccent(S.hist.search);
+  let min = null;
+  if (S.hist.periode !== 'tout') {
+    const d = new Date(); d.setDate(d.getDate() - (Number(S.hist.periode) - 1));
+    min = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  return (S.hist.list || []).filter(v =>
+    (S.hist.loc === 'Tous' || v.location === S.hist.loc) && (!min || v.date >= min) &&
+    (!q || sansAccent(v.clientName + ' ' + v.seller + ' ' + v.lines.map(l => l.name).join(' ')).indexOf(q) >= 0));
+}
+
+function tagPaiement(v) {
+  if (v.cancelled) return '<span class="tag grey">Annulée</span>';
+  if (sansAccent(v.payment) === 'impaye') return '<span class="tag amber">impayé</span>';
+  return `<span class="tag">${esc(v.payment)}</span>`;
+}
+
+function vueHistorique() {
+  const titre = `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Historique</h2>
+    <button class="btn ghost small" data-act="reloadhist" ${S.hist.loading ? 'disabled' : ''}>Actualiser</button></div>`;
+  if (S.hist.loading && !S.hist.list) return titre + '<div class="spinner"></div>';
+  if (S.hist.error && !S.hist.list) return titre + `<div class="card"><p class="note error">${esc(S.hist.error)}</p><button class="btn primary" data-act="reloadhist">Réessayer</button></div>`;
+  const liste = ventesFiltrees();
+  const valides = liste.filter(v => !v.cancelled);
+  const total = valides.reduce((t, v) => t + v.total, 0);
+  const modif = peutModifierVentes();
+  const periodes = [['1', 'Aujourd\'hui'], ['7', '7 jours'], ['30', '30 jours'], ['tout', 'Tout']];
+  return titre + `
+    <div class="toolbar">
+      <input type="search" id="f-histsearch" placeholder="Client, vendeur ou produit…" value="${esc(S.hist.search)}" data-input="histsearch" autocomplete="off">
+      <div class="seg small">${['Tous'].concat(LIEUX).map(l => `<button class="${S.hist.loc === l ? 'on' : ''}" data-act="histloc" data-v="${l}">${l}</button>`).join('')}</div>
+      <div class="seg small">${periodes.map(([k, t]) => `<button class="${S.hist.periode === k ? 'on' : ''}" data-act="histper" data-v="${k}">${t}</button>`).join('')}</div>
+    </div>
+    <p class="muted small">${valides.length} vente${valides.length > 1 ? 's' : ''} · ${euro(total)}${liste.length > valides.length ? ' · ' + (liste.length - valides.length) + ' annulée(s)' : ''}</p>
+    ${S.queue.length ? `<div class="note warn">${S.queue.length} vente(s) de cet appareil pas encore envoyée(s) : elles apparaîtront ici après l'envoi.</div>` : ''}
+    <div class="ardlist">
+    ${liste.slice(0, S.hist.shown).map(v => {
+      const ouvert = S.hist.open === v.id;
+      return `<div class="ardclient ${ouvert ? 'open' : ''} ${v.cancelled ? 'cancelled' : ''}">
+        <button class="ardhead" data-act="histopen" data-id="${esc(v.id)}">
+          <span><strong>${esc(v.clientName)}</strong><span class="muted small">${dateFr(v.date)} · ${esc(v.location)}</span></span>
+          <span class="ardtot">${tagPaiement(v)} ${euro(v.total)}<span class="chev">${ouvert ? '▴' : '▾'}</span></span>
+        </button>
+        ${ouvert ? `<div class="ardbody">
+          <ul class="lines">${v.lines.map(l => `<li><div class="lname">${esc(l.name)}<span class="muted small">${euro(l.unit_price)} × ${l.quantity}</span></div><div></div><div class="lsub">${v.cancelled ? '' : euro(l.subtotal)}</div></li>`).join('')}</ul>
+          <p class="small muted">Encodée par ${esc(v.seller)}</p>
+          ${v.cancelled ? '<p class="note">Vente annulée : voir le motif dans l\'onglet Journal du Sheet.</p>'
+            : modif ? `<div class="row gap wrap">
+                <button class="btn" data-act="histedit" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>✏️ Modifier</button>
+                <button class="btn danger" data-act="histcancel" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>Annuler la vente</button></div>`
+            : '<p class="small muted">La modification des ventes est réservée à un administrateur.</p>'}
+        </div>` : ''}
+      </div>`;
+    }).join('') || '<p class="muted empty">Aucune vente pour ces critères.</p>'}
+    </div>
+    ${liste.length > S.hist.shown ? `<div class="row" style="justify-content:center;margin-top:1rem"><button class="btn" data-act="histmore">Afficher plus (${liste.length - S.hist.shown} restantes)</button></div>` : ''}`;
+}
+
+function commencerModif(id) {
+  const v = venteDe(id);
+  if (!v) return;
+  const items = {}, prixOrig = {};
+  v.lines.forEach(l => { items[l.product_id] = (items[l.product_id] || 0) + l.quantity; prixOrig[l.product_id] = l.unit_price; });
+  const c = S.data.clients.find(x => x.id === v.clientId);
+  S.edit = { saleId: v.id, version: v.version, backup: S.sale, prix: prixOrig, externeOrig: estExterne(c || { id: v.clientId, name: v.clientName }),
+    label: dateFr(v.date) + ' · ' + v.clientName + ' · ' + euro(v.total) };
+  S.sale = { date: v.date, location: v.location, clientId: v.clientId, items: items, payment: v.payment, step: 'catalog' };
+  S.view = 'sale'; S.ui.cartOpen = false; window.scrollTo(0, 0);
+}
+
+function quitterModif(retour) {
+  if (!S.edit) return;
+  S.sale = S.edit.backup; S.edit = null;
+  S.view = retour || 'historique'; S.ui.cartOpen = false;
+}
+
+async function enregistrerModif() {
+  const c = client(), lignes = lignesPanier();
+  if (!c || !lignes.length || !S.sale.payment || S.ui.busy) return;
+  S.ui.busy = true; render();
+  try {
+    const d = await api('editSale', { saleId: S.edit.saleId, version: S.edit.version, changes: {
+      date: S.sale.date, location: S.sale.location, client_id: c.id, payment_method: S.sale.payment,
+      lines: lignes.map(l => ({ product_id: l.p.id, quantity: l.q })) } });
+    S.ui.busy = false;
+    quitterModif('historique');
+    S.hist.list = null; // évite d'afficher l'ancienne version le temps du rechargement
+    notifier('Vente modifiée · nouveau total ' + euro(d.total), 'ok');
+    chargerHistorique(); charger(true);
+  } catch (e) {
+    S.ui.busy = false;
+    if (erreurSession(e)) return;
+    notifier(e.code === 'NETWORK' ? 'Pas de réseau : modification non enregistrée.' : e.message, 'error');
+  }
+}
+
+async function annulerVente(id, motif) {
+  const v = venteDe(id);
+  if (!v || S.ui.busy) return;
+  if (String(motif || '').trim().length < 3) { notifier('Indiquez le motif de l\'annulation', 'error'); return; }
+  S.ui.busy = true; render();
+  try {
+    await api('cancelSale', { saleId: v.id, version: v.version, reason: motif });
+    S.ui.busy = false; S.ui.modal = null;
+    notifier('Vente annulée · stock remis à jour', 'ok');
+    chargerHistorique(); charger(true);
+  } catch (e) {
+    S.ui.busy = false;
+    if (erreurSession(e)) return;
+    notifier(e.code === 'NETWORK' ? 'Pas de réseau : annulation non enregistrée.' : e.message, 'error');
+  }
 }
 
 /* ---------------- Stocks ---------------- */
@@ -694,7 +833,7 @@ function vueAccueil() {
     </div></div>
     <div class="tiles">
       ${tuile('newsale', '＋', enCours ? 'Reprendre la vente' : 'Nouvelle vente', enCours ? 'Une vente commencée n\'est pas encore validée' : 'Lancer une nouvelle commande au bar', 'main')}
-      ${tuile('soon', '↺', 'Modifier / Consulter', 'Rechercher, modifier ou annuler une vente passée', '', true)}
+      ${tuile('historique', '↺', 'Modifier / Consulter', peutModifierVentes() ? 'Rechercher, modifier ou annuler une vente passée' : 'Rechercher et consulter les ventes passées', '')}
       ${tuile('ardoises', '▤', 'Ardoises en cours', S.data && S.data.ardoises ? (() => { const v = Object.values(S.data.ardoises); return v.length + ' client' + (v.length > 1 ? 's' : '') + ' · ' + euro(v.reduce((a, b) => a + b, 0)) + ' à encaisser'; })() : 'Consulter et solder les consommations à crédit', 'wide')}
     </div>
     ${admin || peutVoirStock() ? `<h3 class="section">Espace administration</h3>
@@ -707,9 +846,11 @@ function vueAccueil() {
 
 function vuePrincipale() {
   if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
+  if (S.view === 'historique') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueHistorique()}</div></main>`;
   if (S.view === 'stock') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="stockpage">${vueStock()}</div></main>`;
   if (S.view === 'ardoises') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueArdoises()}</div></main>`;
-  const corps = S.sale.step === 'details' ? vueDetails() : vueCatalogue();
+  const corps = (S.edit ? `<div class="editbar"><span>✏️ <strong>Modification de la vente</strong> ${esc(S.edit.label)}</span>
+      <button class="btn small" data-act="editquit">Abandonner</button></div>` : '') + (S.sale.step === 'details' ? vueDetails() : vueCatalogue());
   return `${vueEntete()}${vueBandeaux()}
     <main class="layout ${S.sale.step === 'catalog' ? 'with-cart' : ''}">
       <section class="content">${corps}</section>
@@ -749,7 +890,7 @@ function vueDetails() {
         ${!liste.length ? `<p class="muted small">Aucun client trouvé.${enligne && S.ui.clientSearch ? ` <button class="link" data-act="newclient">Créer « ${esc(S.ui.clientSearch)} »</button>` : ''}</p>` : ''}
       </div>`}
     </div>
-    <div class="row end"><button class="btn ghost big" data-act="home">← Menu</button><button class="btn primary big" data-act="tocatalog" ${c ? '' : 'disabled'}>Continuer vers les produits →</button></div>
+    <div class="row end"><button class="btn ghost big" data-act="${S.edit ? 'editquit' : 'home'}">${S.edit ? 'Abandonner' : '← Menu'}</button><button class="btn primary big" data-act="tocatalog" ${c ? '' : 'disabled'}>Continuer vers les produits →</button></div>
   </div>`;
 }
 
@@ -802,8 +943,8 @@ function vuePanier() {
     <div class="pay"><span class="small muted">Paiement</span>
       <div class="paygrid">${modes.map(m => `<button class="${S.sale.payment === m ? 'on' : ''} ${sansAccent(m) === 'impaye' ? 'unpaid' : ''}" data-act="pay" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div>
     </div>
-    <button class="btn primary big full" data-act="validate" ${lignes.length && S.sale.payment && !S.ui.busy ? '' : 'disabled'}>
-      ${S.ui.busy ? 'Enregistrement…' : (S.sale.payment ? 'Valider la vente' : 'Choisissez le paiement')}</button>
+    <button class="btn primary big full" data-act="validate" ${lignes.length && S.sale.payment && !S.ui.busy && (!S.edit || enLigne()) ? '' : 'disabled'}>
+      ${S.ui.busy ? 'Enregistrement…' : S.edit && !enLigne() ? 'Pas de réseau' : !S.sale.payment ? 'Choisissez le paiement' : S.edit ? 'Enregistrer les modifications' : 'Valider la vente'}</button>
     ${lignes.length ? '<button class="link danger" data-act="askclear">Vider le panier</button>' : ''}
   </div>`;
 }
@@ -831,6 +972,14 @@ function vueModal() {
   } else if (m.type === 'clear') {
     c = `<h2>Vider le panier ?</h2><div class="row end gap"><button class="btn ghost" data-act="closemodal">Non</button>
       <button class="btn primary" data-act="clearcart">Oui, vider</button></div>`;
+  } else if (m.type === 'cancelsale') {
+    const v = venteDe(m.id);
+    c = `<h2>Annuler cette vente ?</h2>
+      <p>${v ? esc(dateFr(v.date) + ' · ' + v.location + ' · ' + v.clientName) + ' · <strong>' + euro(v.total) + '</strong>' : ''}</p>
+      <p class="small muted">La vente reste visible dans l'historique avec la mention « Annulée », son montant passe à 0 dans vos rapports et le stock est remis.</p>
+      <label class="field"><span>Motif <em>(obligatoire)</em></span><input id="f-reason" value="${esc(m.reason || '')}" data-input="modalReason" maxlength="150" autocomplete="off" placeholder="ex. erreur de client, vente encodée deux fois"></label>
+      <div class="row end gap"><button class="btn ghost" data-act="closemodal">Retour</button>
+      <button class="btn danger" data-act="confirmcancel" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Annulation…' : 'Annuler la vente'}</button></div>`;
   } else if (m.type === 'failed') {
     c = `<h2>Ventes refusées</h2><p class="small muted">Le serveur a refusé ces ventes. Notez-les puis refaites-les si nécessaire.</p>
       <ul class="failed">${S.failed.map(v => `<li><strong>${dateFr(v.date)} · ${esc(v.location)} · ${esc(v.client_name || v.client_id)}</strong> · ${euro(v.total)} · ${esc(v.payment_method)}<br>
@@ -867,7 +1016,17 @@ document.addEventListener('click', e => {
     case 'clearclient': S.sale.clientId = null; sauverVente(); break;
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
-    case 'home': S.view = 'home'; S.ui.menuOpen = false; S.ui.cartOpen = false; window.scrollTo(0, 0); break;
+    case 'historique': S.view = 'historique'; S.hist.open = null; window.scrollTo(0, 0); render(); chargerHistorique(); return;
+    case 'reloadhist': chargerHistorique(); return;
+    case 'histloc': S.hist.loc = v; S.hist.shown = 40; break;
+    case 'histper': S.hist.periode = v; S.hist.shown = 40; break;
+    case 'histmore': S.hist.shown += 40; break;
+    case 'histopen': S.hist.open = S.hist.open === id ? null : id; break;
+    case 'histedit': commencerModif(id); break;
+    case 'histcancel': S.ui.modal = { type: 'cancelsale', id: id, reason: '' }; render(); setTimeout(() => { const i = document.getElementById('f-reason'); if (i) i.focus(); }, 0); return;
+    case 'confirmcancel': annulerVente(S.ui.modal.id, S.ui.modal.reason); return;
+    case 'editquit': quitterModif('historique'); break;
+    case 'home': if (S.edit) quitterModif('home'); S.view = 'home'; S.ui.menuOpen = false; S.ui.cartOpen = false; window.scrollTo(0, 0); break;
     case 'stock': ouvrirStock(); window.scrollTo(0, 0); break;
     case 'sttab': S.st.tab = v; break;
     case 'stcat': S.st.cat = v; S.st.search = ''; break;
@@ -922,6 +1081,8 @@ function surSaisie(e) {
   }
   const k = e.target.dataset.input;
   if (!k) return;
+  if (k === 'modalReason') { S.ui.modal.reason = e.target.value; return; }
+  if (k === 'histsearch') { S.hist.search = e.target.value; S.hist.shown = 40; render(); return; }
   if (k === 'modalName') { S.ui.modal.name = e.target.value; return; } // pas de réaffichage pendant la frappe
   if (k === 'stsearch') { S.st.search = e.target.value; render(); return; }
   if (k === 'stcomment') { S.st.comment = e.target.value; return; }
