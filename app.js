@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -25,6 +25,7 @@ const S = {
   toast: null,
   installPrompt: null,
   ardoises: null,             // liste chargée depuis le serveur (écran Ardoises)
+  st: { tab: 'etat', search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
   ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
 };
 
@@ -339,6 +340,137 @@ function vueArdoises() {
     </div>`;
 }
 
+/* ---------------- Stocks ---------------- */
+
+const MODES_STOCK = {
+  entree: { titre: 'Livraison', fait: 'Livraison enregistrée', bouton: 'Enregistrer la livraison', aide: 'ex. Livraison Michot' },
+  sortie: { titre: 'Sortie', fait: 'Sortie enregistrée', bouton: 'Enregistrer la sortie', aide: 'ex. casse, périmé, inventaire du 02/11' },
+  transfert: { titre: 'Transfert', fait: 'Transfert enregistré', bouton: 'Enregistrer le transfert', aide: 'facultatif' },
+};
+
+function peutGererStock() { return !!(S.data && S.data.permissions && S.data.permissions.gererStock); }
+function peutVoirStock() { const r = S.user && S.user.role; return r === 'master' || r === 'admin' || peutGererStock(); }
+
+function stockLieu(pid, lieu) {
+  const s = S.data && S.data.stock && S.data.stock[pid];
+  if (!s) return { qte: 0, min: null, bas: false };
+  let qte = s[lieu] || 0;
+  S.envoyees.concat(S.queue).forEach(v => {
+    if (v.location === lieu) v.lines.forEach(l => { if (l.product_id === pid) qte -= l.quantity; });
+  });
+  const min = lieu === 'Thuin' ? s.minThuin : s.minThuillies;
+  return { qte: qte, min: min, bas: min != null && qte < min };
+}
+
+function nbAlertes() {
+  if (!S.data) return 0;
+  let n = 0;
+  S.data.products.forEach(p => LIEUX.forEach(l => { if (stockLieu(p.id, l).bas) n++; }));
+  return n;
+}
+
+function ouvrirStock() {
+  S.view = 'stock';
+  if (!S.st.location) S.st.location = S.sale.location;
+  if (!S.st.date) S.st.date = aujourdhui();
+  if (!S.st.cat) S.st.cat = S.data.categories[0] || null;
+  if (!peutGererStock()) S.st.tab = 'etat';
+}
+
+function lignesStock() {
+  return Object.keys(S.st.items).filter(pid => S.st.items[pid] > 0 && produit(pid))
+    .map(pid => ({ p: produit(pid), q: S.st.items[pid] }));
+}
+
+async function enregistrerStock() {
+  const lignes = lignesStock();
+  if (!lignes.length || S.ui.busy) return;
+  const m = {
+    id: 'mv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+    date: S.st.date, mode: S.st.mode, comment: S.st.comment,
+    location: S.st.location, from: S.st.from, to: S.st.to,
+    lines: lignes.map(l => ({ product_id: l.p.id, quantity: l.q })),
+  };
+  S.ui.busy = true; render();
+  try {
+    const d = await api('stockMovement', { movement: m });
+    S.data.stock = d.stock; S.envoyees = []; ecrire(K.cache, S.data);
+    S.st.items = {}; S.st.comment = ''; S.ui.busy = false;
+    notifier(MODES_STOCK[m.mode].fait + ' : ' + lignes.length + ' produit' + (lignes.length > 1 ? 's' : ''), 'ok');
+  } catch (e) {
+    S.ui.busy = false;
+    if (erreurSession(e)) return;
+    notifier(e.code === 'NETWORK' ? 'Pas de réseau : rien n\'a été enregistré. Réessayez quand le réseau revient.' : e.message, 'error');
+  }
+}
+
+function vueStock() {
+  const gerer = peutGererStock();
+  return `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Stocks</h2>
+      <button class="btn ghost small" data-act="refresh">Actualiser</button></div>
+    ${gerer ? `<div class="seg tabsmain">
+      <button class="${S.st.tab === 'etat' ? 'on' : ''}" data-act="sttab" data-v="etat">État des stocks</button>
+      <button class="${S.st.tab === 'saisie' ? 'on' : ''}" data-act="sttab" data-v="saisie">Encoder un mouvement</button></div>` : ''}
+    ${S.st.tab === 'saisie' && gerer ? vueSaisieStock() : vueEtatStock()}`;
+}
+
+function filtresProduits(prefixe) {
+  return `<div class="toolbar">
+    <div class="tabs">${(prefixe || '') + S.data.categories.map(k => `<button class="${!S.st.search && S.st.cat === k ? 'on' : ''}" data-act="stcat" data-v="${esc(k)}">${esc(k)}</button>`).join('')}</div>
+    <input type="search" id="f-stsearch" placeholder="Rechercher…" value="${esc(S.st.search)}" data-input="stsearch" autocomplete="off">
+  </div>`;
+}
+
+function produitsFiltres() {
+  const q = sansAccent(S.st.search);
+  return S.data.products.filter(p => q ? sansAccent(p.name).indexOf(q) >= 0 : (S.st.cat === '*' || p.category === S.st.cat));
+}
+
+function vueEtatStock() {
+  let produits = produitsFiltres();
+  if (S.st.alertes) produits = S.data.products.filter(p => LIEUX.some(l => stockLieu(p.id, l).bas));
+  const n = nbAlertes();
+  const cellule = (p, l) => { const s = stockLieu(p.id, l);
+    return `<td class="${s.bas ? 'low' : ''}"><strong>${s.qte}</strong>${s.min ? `<span class="small muted"> / min ${s.min}</span>` : ''}</td>`; };
+  return `<div class="alertbar ${n ? 'warn' : 'ok'}">
+      <span>${n ? `🚨 <strong>${n} alerte${n > 1 ? 's' : ''}</strong> : produit sous le seuil minimum` : '✅ Aucun produit sous le seuil minimum'}</span>
+      ${n ? `<button class="btn small" data-act="stalertes">${S.st.alertes ? 'Tout afficher' : 'Voir les alertes'}</button>` : ''}</div>
+    ${S.st.alertes ? '' : filtresProduits(`<button class="${!S.st.search && S.st.cat === '*' ? 'on' : ''}" data-act="stcat" data-v="*">Tous</button>`)}
+    <div class="card tablecard"><table class="stocktable">
+      <thead><tr><th>Produit</th><th>Thuin</th><th>Thuillies</th></tr></thead>
+      <tbody>${produits.map(p => `<tr><td>${esc(p.name)}<span class="small muted"> · ${esc(p.category)}</span></td>${cellule(p, 'Thuin')}${cellule(p, 'Thuillies')}</tr>`).join('')
+        || '<tr><td colspan="3" class="muted">Aucun produit.</td></tr>'}</tbody></table></div>
+    <p class="small muted">Stocks calculés à partir de l'onglet StockMovements ; seuils lus dans StockReport.</p>`;
+}
+
+function vueSaisieStock() {
+  const m = S.st.mode, info = MODES_STOCK[m];
+  const lieuAffiche = m === 'transfert' ? S.st.from : S.st.location;
+  const lignes = lignesStock();
+  const enligne = enLigne();
+  return `<div class="card stockform">
+      <div class="seg modes">${Object.keys(MODES_STOCK).map(k => `<button class="${m === k ? 'on' : ''}" data-act="stmode" data-v="${k}">${MODES_STOCK[k].titre}</button>`).join('')}</div>
+      <div class="grid2">
+        ${m === 'transfert'
+          ? `<div class="field"><span>Trajet</span><div class="trajet"><strong>${S.st.from}</strong><button class="btn small" data-act="stswap" title="Inverser">⇄</button><strong>${S.st.to}</strong></div></div>`
+          : `<div class="field"><span>Lieu</span><div class="seg">${LIEUX.map(l => `<button class="${S.st.location === l ? 'on' : ''}" data-act="stloc" data-v="${l}">${l}</button>`).join('')}</div></div>`}
+        <label class="field"><span>Date</span><input type="date" id="st-date" value="${esc(S.st.date)}" data-change="stdate"></label>
+      </div>
+      <label class="field"><span>Commentaire <em>(${esc(info.aide)})</em></span><input id="st-comment" value="${esc(S.st.comment)}" data-input="stcomment" maxlength="200" autocomplete="off"></label>
+    </div>
+    ${lignes.length ? `<div class="card recap"><div class="row gap"><strong>Votre saisie</strong><button class="link danger" data-act="stclear">Vider</button></div>
+      <p>${lignes.map(l => { const res = m === 'entree' ? null : stockLieu(l.p.id, lieuAffiche).qte - l.q;
+        return `<span class="chip">${esc(l.p.name)} : <strong>${m === 'entree' ? '+' : '−'}${l.q}</strong>${res !== null && res < 0 ? ' <span class="error-text">(stock négatif)</span>' : ''}</span>`; }).join(' ')}</p></div>` : ''}
+    ${filtresProduits()}
+    <div class="stlist">${produitsFiltres().map(p => { const q = S.st.items[p.id] || 0, s = stockLieu(p.id, lieuAffiche);
+      return `<div class="strow ${q ? 'in' : ''}"><div><strong>${esc(p.name)}</strong><span class="small ${s.bas ? 'error-text' : 'muted'}">Stock ${esc(lieuAffiche)} : ${s.qte}</span></div>
+        <div class="qty"><button data-act="stminus" data-id="${esc(p.id)}" ${q ? '' : 'disabled'} aria-label="Moins">−</button>
+        <input type="number" inputmode="numeric" min="0" id="stq-${esc(p.id)}" data-stq="${esc(p.id)}" value="${q || ''}" placeholder="0">
+        <button data-act="stplus" data-id="${esc(p.id)}" aria-label="Plus">+</button></div></div>`; }).join('') || '<p class="muted">Aucun produit.</p>'}</div>
+    <div class="stockbar"><button class="btn primary big full" data-act="stsave" ${lignes.length && !S.ui.busy && enligne ? '' : 'disabled'}>
+      ${S.ui.busy ? 'Enregistrement…' : !enligne ? 'Pas de réseau' : lignes.length ? info.bouton + ' (' + lignes.length + ' produit' + (lignes.length > 1 ? 's' : '') + ')' : 'Indiquez des quantités'}</button></div>`;
+}
+
 function finVente(vente, message, type) {
   // Vente suivante : date du jour ; on garde le lieu choisi si la vente était déjà datée d'aujourd'hui
   S.sale = nouvelleVente();
@@ -521,16 +653,17 @@ function vueAccueil() {
       ${tuile('soon', '↺', 'Modifier / Consulter', 'Rechercher, modifier ou annuler une vente passée', '', true)}
       ${tuile('ardoises', '▤', 'Ardoises en cours', S.data && S.data.ardoises ? (() => { const v = Object.values(S.data.ardoises); return v.length + ' client' + (v.length > 1 ? 's' : '') + ' · ' + euro(v.reduce((a, b) => a + b, 0)) + ' à encaisser'; })() : 'Consulter et solder les consommations à crédit', 'wide')}
     </div>
-    ${admin ? `<h3 class="section">Espace administration</h3>
+    ${admin || peutVoirStock() ? `<h3 class="section">Espace administration</h3>
     <div class="tiles admin">
-      ${tuile('soon', '◫', 'Stocks & inventaires', 'Livraisons, pertes et état des stocks', 'wide', true)}
-      ${tuile('soon', '⚙', 'Configuration', 'Fichier de la saison, utilisateurs', 'wide', true)}
+      ${peutVoirStock() ? tuile('stock', '◫', 'Stocks & inventaires', (() => { const n = nbAlertes(); return n ? n + ' produit' + (n > 1 ? 's' : '') + ' sous le seuil · livraisons, sorties, transferts' : 'Livraisons, sorties, transferts et état des stocks'; })(), 'wide') : ''}
+      ${admin ? tuile('soon', '⚙', 'Configuration', 'Fichier de la saison, utilisateurs', 'wide', true) : ''}
     </div>` : ''}
   </div>`;
 }
 
 function vuePrincipale() {
   if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
+  if (S.view === 'stock') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="stockpage">${vueStock()}</div></main>`;
   if (S.view === 'ardoises') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueArdoises()}</div></main>`;
   const corps = S.sale.step === 'details' ? vueDetails() : vueCatalogue();
   return `${vueEntete()}${vueBandeaux()}
@@ -691,6 +824,17 @@ document.addEventListener('click', e => {
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
     case 'home': S.view = 'home'; S.ui.menuOpen = false; S.ui.cartOpen = false; window.scrollTo(0, 0); break;
+    case 'stock': ouvrirStock(); window.scrollTo(0, 0); break;
+    case 'sttab': S.st.tab = v; break;
+    case 'stcat': S.st.cat = v; S.st.search = ''; break;
+    case 'stalertes': S.st.alertes = !S.st.alertes; break;
+    case 'stmode': S.st.mode = v; break;
+    case 'stloc': S.st.location = v; break;
+    case 'stswap': { const f = S.st.from; S.st.from = S.st.to; S.st.to = f; break; }
+    case 'stplus': S.st.items[id] = (S.st.items[id] || 0) + 1; break;
+    case 'stminus': S.st.items[id] = Math.max(0, (S.st.items[id] || 0) - 1); if (!S.st.items[id]) delete S.st.items[id]; break;
+    case 'stclear': S.st.items = {}; break;
+    case 'stsave': enregistrerStock(); return;
     case 'ardoises': S.view = 'ardoises'; S.ard.open = null; window.scrollTo(0, 0); render(); chargerArdoises(); return;
     case 'reloadard': chargerArdoises(); return;
     case 'ardloc': S.ard.loc = v; S.ard.open = null; break;
@@ -719,15 +863,23 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.dataset.stq) {
+    const q = parseInt(e.target.value, 10);
+    if (q > 0) S.st.items[e.target.dataset.stq] = Math.min(q, 100000); else delete S.st.items[e.target.dataset.stq];
+    render(); return;
+  }
   const k = e.target.dataset.input;
   if (!k) return;
   if (k === 'modalName') { S.ui.modal.name = e.target.value; return; } // pas de réaffichage pendant la frappe
+  if (k === 'stsearch') { S.st.search = e.target.value; render(); return; }
+  if (k === 'stcomment') { S.st.comment = e.target.value; return; }
   if (k === 'ardsearch') { S.ard.search = e.target.value; render(); return; }
   S.ui[k] = e.target.value;
   render();
 });
 
 document.addEventListener('change', e => {
+  if (e.target.dataset.change === 'stdate' && e.target.value) { S.st.date = e.target.value; render(); return; }
   if (e.target.dataset.ardcheck) { S.ard.selected[e.target.dataset.ardcheck] = e.target.checked; render(); return; }
   if (e.target.dataset.change === 'date' && e.target.value) { S.sale.date = e.target.value; S.sale.location = lieuParDefaut(e.target.value); sauverVente(); render(); }
 });
