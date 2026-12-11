@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -465,7 +465,7 @@ function vueSaisieStock() {
     <div class="stlist">${produitsFiltres().map(p => { const q = S.st.items[p.id] || 0, s = stockLieu(p.id, lieuAffiche);
       return `<div class="strow ${q ? 'in' : ''}"><div><strong>${esc(p.name)}</strong><span class="small ${s.bas ? 'error-text' : 'muted'}">Stock ${esc(lieuAffiche)} : ${s.qte}</span></div>
         <div class="qty"><button data-act="stminus" data-id="${esc(p.id)}" ${q ? '' : 'disabled'} aria-label="Moins">−</button>
-        <input type="number" inputmode="numeric" min="0" id="stq-${esc(p.id)}" data-stq="${esc(p.id)}" value="${q || ''}" placeholder="0">
+        <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" id="stq-${esc(p.id)}" data-stq="${esc(p.id)}" value="${q || ''}" placeholder="0" autocomplete="off">
         <button data-act="stplus" data-id="${esc(p.id)}" aria-label="Plus">+</button></div></div>`; }).join('') || '<p class="muted">Aucun produit.</p>'}</div>
     <div class="stockbar"><button class="btn primary big full" data-act="stsave" ${lignes.length && !S.ui.busy && enligne ? '' : 'disabled'}>
       ${S.ui.busy ? 'Enregistrement…' : !enligne ? 'Pas de réseau' : lignes.length ? info.bouton + ' (' + lignes.length + ' produit' + (lignes.length > 1 ? 's' : '') + ')' : 'Indiquez des quantités'}</button></div>`;
@@ -534,10 +534,22 @@ function notifier(message, type) {
 
 /* ---------------- Affichage ---------------- */
 
+let champEnSaisie = null; // id du champ dont la frappe a déclenché l'affichage
+let affichageEnAttente = false;
+
 function render() {
   const app = document.getElementById('app');
+  // Pendant la saisie d'une date au clavier (jour, mois, année), on ne redessine pas :
+  // l'affichage est fait quand on quitte le champ.
+  const ae = document.activeElement;
+  if (ae && ae.tagName === 'INPUT' && ae.type === 'date' && app.contains(ae)) { affichageEnAttente = true; return; }
+  affichageEnAttente = false;
+  // Le champ en cours de saisie est conservé tel quel (curseur, clavier du téléphone) :
+  // seul le reste de l'écran est redessiné autour de lui.
   const actif = document.activeElement;
-  const focus = actif && actif.id ? { id: actif.id, deb: actif.selectionStart, fin: actif.selectionEnd } : null;
+  const garde = actif && actif.id && (actif.tagName === 'INPUT' || actif.tagName === 'TEXTAREA') && actif.type !== 'checkbox' ? actif : null;
+  let selection = null;
+  if (garde) { try { selection = [garde.selectionStart, garde.selectionEnd]; } catch (e) { /* champ sans curseur */ } }
 
   let html;
   switch (S.screen) {
@@ -551,9 +563,19 @@ function render() {
   app.innerHTML = html + vueModal() + vueToast();
 
   if (S.screen === 'login') preparerGoogle();
-  if (focus) {
-    const el = document.getElementById(focus.id);
-    if (el) { el.focus(); try { el.setSelectionRange(focus.deb, focus.fin); } catch (e) { /* type date */ } }
+  if (garde) {
+    const neuf = document.getElementById(garde.id);
+    if (neuf && neuf.tagName === garde.tagName && neuf.type === garde.type) {
+      ['class', 'placeholder', 'maxlength'].forEach(a => { const v = neuf.getAttribute(a); if (v === null) garde.removeAttribute(a); else garde.setAttribute(a, v); });
+      garde.disabled = neuf.disabled;
+      // Valeur remise à jour seulement si le changement ne vient pas de la frappe (ex. saisie vidée après enregistrement)
+      if (garde.id !== champEnSaisie && garde.value !== neuf.value) { garde.value = neuf.value; selection = null; }
+      neuf.replaceWith(garde);
+      garde.focus({ preventScroll: true });
+      if (selection && selection[0] !== null) { try { garde.setSelectionRange(selection[0], selection[1]); } catch (e) { /* champ sans curseur */ } }
+    } else if (neuf) {
+      neuf.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -863,8 +885,15 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('input', e => {
+  champEnSaisie = e.target.id || null;
+  try { surSaisie(e); } finally { champEnSaisie = null; }
+});
+
+function surSaisie(e) {
   if (e.target.dataset.stq) {
-    const q = parseInt(e.target.value, 10);
+    const propre = e.target.value.replace(/[^0-9]/g, '');
+    if (propre !== e.target.value) e.target.value = propre; // chiffres uniquement
+    const q = parseInt(propre, 10);
     if (q > 0) S.st.items[e.target.dataset.stq] = Math.min(q, 100000); else delete S.st.items[e.target.dataset.stq];
     render(); return;
   }
@@ -876,12 +905,20 @@ document.addEventListener('input', e => {
   if (k === 'ardsearch') { S.ard.search = e.target.value; render(); return; }
   S.ui[k] = e.target.value;
   render();
-});
+}
 
 document.addEventListener('change', e => {
-  if (e.target.dataset.change === 'stdate' && e.target.value) { S.st.date = e.target.value; render(); return; }
+  if (e.target.dataset.change === 'stdate' && e.target.value) { S.st.date = e.target.value; return; }
   if (e.target.dataset.ardcheck) { S.ard.selected[e.target.dataset.ardcheck] = e.target.checked; render(); return; }
-  if (e.target.dataset.change === 'date' && e.target.value) { S.sale.date = e.target.value; S.sale.location = lieuParDefaut(e.target.value); sauverVente(); render(); }
+  if (e.target.dataset.change === 'date' && e.target.value) {
+    S.sale.date = e.target.value; S.sale.location = lieuParDefaut(e.target.value); sauverVente();
+    // Met à jour le lieu proposé sans redessiner le champ date
+    document.querySelectorAll('[data-act=loc]').forEach(b => b.classList.toggle('on', b.dataset.v === S.sale.location));
+  }
+});
+
+document.addEventListener('focusout', e => {
+  if (e.target.type === 'date' && affichageEnAttente) setTimeout(render, 0);
 });
 
 document.addEventListener('keydown', e => {
