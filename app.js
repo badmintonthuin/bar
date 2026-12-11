@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -27,6 +27,7 @@ const S = {
   ardoises: null,             // liste chargée depuis le serveur (écran Ardoises)
   hist: { list: null, loading: false, error: '', search: '', loc: 'Tous', periode: '7', shown: 40, open: null },
   edit: null,
+  acc: { tab: 'users', users: null, settings: null, loading: false, error: '', search: '' },
   conf: { info: null, loading: false, error: '', resultat: null },                 // vente en cours de modification (depuis l'historique)
   st: { tab: 'etat', inactifs: false, search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
   ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
@@ -553,6 +554,124 @@ async function creerSaison(debut) {
   }
 }
 
+/* ---------------- Utilisateurs et accès (master) ---------------- */
+
+const LIBELLES_ROLES = { master: 'Master', admin: 'Admin', volunteer: 'Bénévole', pending: 'En attente' };
+const LIBELLES_DROITS = {
+  roles_historique: 'Menu Historique (consulter les ventes)',
+  roles_modification_ventes: 'Modifier ou annuler une vente',
+  roles_reglement_ardoises: 'Régler une ardoise',
+  roles_gestion_stock: 'Menu Stocks (état, livraisons, sorties, transferts)',
+};
+
+async function chargerAcces() {
+  S.acc.loading = true; S.acc.error = ''; render();
+  try {
+    const [u, d] = await Promise.all([api('users'), api('accessSettings')]);
+    S.acc.users = u.users; S.acc.settings = d.settings;
+  } catch (e) {
+    if (erreurSession(e)) return;
+    S.acc.error = e.code === 'NETWORK' ? 'La gestion des accès demande une connexion Internet.' : e.message;
+  }
+  S.acc.loading = false; render();
+}
+
+async function majUtilisateur(email, changes, message) {
+  if (S.ui.busy) return;
+  S.ui.busy = true; render();
+  try {
+    await api('updateUser', { email: email, changes: changes });
+    const u = S.acc.users.find(x => x.email === email);
+    Object.assign(u, changes);
+    notifier(message, 'ok');
+  } catch (e) {
+    if (!erreurSession(e)) notifier(e.code === 'NETWORK' ? 'Pas de réseau : rien n\'a été modifié.' : e.message, 'error');
+  }
+  S.ui.busy = false; render();
+}
+
+async function majDroit(cle, role, actif) {
+  const d = S.acc.settings.find(x => x.key === cle);
+  if (!d || S.ui.busy) return;
+  const roles = d.roles.filter(x => x !== role).concat(actif ? [role] : []);
+  S.ui.busy = true; render();
+  try {
+    const r = await api('updateAccess', { key: cle, roles: roles });
+    d.roles = r.roles;
+    notifier('Droit mis à jour : ' + (LIBELLES_DROITS[cle] || cle), 'ok');
+    charger(true); // met à jour les menus de cet appareil
+  } catch (e) {
+    if (!erreurSession(e)) notifier(e.code === 'NETWORK' ? 'Pas de réseau : rien n\'a été modifié.' : e.message, 'error');
+  }
+  S.ui.busy = false; render();
+}
+
+async function ajouterUtilisateur(m) {
+  if (S.ui.busy) return;
+  S.ui.busy = true; render();
+  try {
+    await api('addUser', { email: m.email, name: m.name, role: m.role });
+    S.ui.modal = null; S.ui.busy = false;
+    notifier('Utilisateur ajouté : il pourra se connecter avec ce compte Google', 'ok');
+    chargerAcces();
+  } catch (e) {
+    S.ui.busy = false;
+    if (!erreurSession(e)) notifier(e.code === 'NETWORK' ? 'Pas de réseau.' : e.message, 'error');
+    render();
+  }
+}
+
+function dateHeure(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T?(\d{2})?:?(\d{2})?/.exec(String(v || ''));
+  return m ? m[3] + '/' + m[2] + '/' + m[1] + (m[4] ? ' ' + m[4] + ':' + m[5] : '') : '—';
+}
+
+function vueAcces() {
+  const titre = `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Utilisateurs et accès</h2>
+    <button class="btn ghost small" data-act="reloadacc" ${S.acc.loading ? 'disabled' : ''}>Actualiser</button></div>`;
+  if (S.acc.loading && !S.acc.users) return titre + '<div class="spinner"></div>';
+  if (S.acc.error && !S.acc.users) return titre + `<div class="card"><p class="note error">${esc(S.acc.error)}</p><button class="btn primary" data-act="reloadacc">Réessayer</button></div>`;
+  if (!S.acc.users) return titre;
+  const onglets = `<div class="seg tabsmain">
+    <button class="${S.acc.tab === 'users' ? 'on' : ''}" data-act="acctab" data-v="users">Utilisateurs</button>
+    <button class="${S.acc.tab === 'droits' ? 'on' : ''}" data-act="acctab" data-v="droits">Droits par rôle</button></div>`;
+  return titre + onglets + (S.acc.tab === 'droits' ? vueDroits() : vueUtilisateurs()) +
+    '<p class="small muted">Les modifications sont écrites dans les onglets Users et Réglages du fichier, où elles restent modifiables. Chaque changement est noté dans le Journal.</p>';
+}
+
+function vueUtilisateurs() {
+  const q = sansAccent(S.acc.search);
+  const moi = S.user && S.user.email;
+  const ordre = { pending: 0, master: 1, admin: 2, volunteer: 3 };
+  const liste = S.acc.users.filter(u => !q || sansAccent(u.name + ' ' + u.email).indexOf(q) >= 0)
+    .sort((a, b) => (ordre[a.role] - ordre[b.role]) || a.name.localeCompare(b.name, 'fr'));
+  const attente = S.acc.users.filter(u => u.role === 'pending' && !u.blocked).length;
+  return `${attente ? `<div class="alertbar warn"><span>🔔 <strong>${attente} compte${attente > 1 ? 's' : ''} en attente de validation</strong> : choisissez un rôle pour donner l'accès.</span></div>` : ''}
+    <div class="toolbar"><input type="search" id="f-accsearch" placeholder="Nom ou e-mail…" value="${esc(S.acc.search)}" data-input="accsearch" autocomplete="off">
+      <button class="btn" data-act="adduserask">+ Ajouter un utilisateur</button></div>
+    <div class="userlist">${liste.map(u => {
+      const soi = u.email === moi;
+      return `<div class="usercard ${u.blocked ? 'blocked' : ''} ${u.role === 'pending' ? 'pending' : ''}">
+        <div class="uinfo"><strong>${esc(u.name || u.email)}${soi ? ' <span class="tag">vous</span>' : ''}${u.blocked ? ' <span class="tag red">bloqué</span>' : ''}</strong>
+          <span class="small muted">${esc(u.email)} · dernière connexion : ${dateHeure(u.lastLogin)}</span></div>
+        <div class="uactions">
+          <div class="seg small roles">${['volunteer', 'admin', 'master'].concat(u.role === 'pending' ? ['pending'] : []).map(r =>
+            `<button class="${u.role === r ? 'on' : ''}" data-act="setrole" data-id="${esc(u.email)}" data-v="${r}" ${soi || S.ui.busy || u.role === r ? 'disabled' : ''}>${LIBELLES_ROLES[r]}</button>`).join('')}</div>
+          ${soi ? '' : `<button class="btn small ${u.blocked ? '' : 'danger'}" data-act="toggleblock" data-id="${esc(u.email)}" ${S.ui.busy ? 'disabled' : ''}>${u.blocked ? 'Débloquer' : 'Bloquer'}</button>`}
+        </div></div>`;
+    }).join('') || '<p class="muted">Aucun utilisateur.</p>'}</div>`;
+}
+
+function vueDroits() {
+  return `<div class="card tablecard"><table class="stocktable droits">
+    <thead><tr><th>Droit</th><th>Master</th><th>Admin</th><th>Bénévole</th></tr></thead>
+    <tbody>${S.acc.settings.map(d => `<tr><td>${esc(LIBELLES_DROITS[d.key] || d.key)}<br><span class="small muted">${esc(d.key)}</span></td>
+      <td><input type="checkbox" checked disabled title="Le master garde toujours l'accès"></td>
+      ${['admin', 'volunteer'].map(r => `<td><input type="checkbox" data-droit="${esc(d.key)}" data-role="${r}" ${d.roles.indexOf(r) >= 0 ? 'checked' : ''} ${S.ui.busy ? 'disabled' : ''}></td>`).join('')}
+    </tr>`).join('')}</tbody></table></div>
+    <p class="small muted">Le menu Configuration est réservé aux admins et au master ; la création d'une nouvelle saison et cet écran au master.</p>`;
+}
+
 /* ---------------- Stocks ---------------- */
 
 const MODES_STOCK = {
@@ -913,6 +1032,7 @@ function vueAccueil() {
     ${admin || peutVoirStock() ? `<h3 class="section">Espace administration</h3>
     <div class="tiles admin">
       ${peutVoirStock() ? tuile('stock', '◫', 'Stocks & inventaires', (() => { const n = nbAlertes(); return n ? n + ' produit' + (n > 1 ? 's' : '') + ' sous le seuil · livraisons, sorties, transferts' : 'Livraisons, sorties, transferts et état des stocks'; })(), 'wide') : ''}
+      ${S.user && S.user.role === 'master' ? tuile('acces', '👥', 'Utilisateurs et accès', 'Valider les nouveaux comptes, rôles, blocages, droits par rôle', 'wide') : ''}
       ${admin ? tuile('config', '⚙', 'Configuration', 'Saison en cours, nouvelle saison, taille du fichier, sécurité', 'wide') : ''}
     </div>` : ''}
   </div>`;
@@ -920,6 +1040,7 @@ function vueAccueil() {
 
 function vuePrincipale() {
   if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
+  if (S.view === 'acces') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueAcces()}</div></main>`;
   if (S.view === 'config') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueConfiguration()}</div></main>`;
   if (S.view === 'historique') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueHistorique()}</div></main>`;
   if (S.view === 'stock') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="stockpage">${vueStock()}</div></main>`;
@@ -1059,6 +1180,14 @@ function vueModal() {
       <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal" ${S.ui.busy ? 'disabled' : ''}>Retour</button>
       <button class="btn primary" data-act="seasongo" ${S.ui.busy || !m.start || m.start > max || (i && i.debut && m.start <= i.debut) ? 'disabled' : ''}>${S.ui.busy ? 'Création en cours…' : 'Créer la saison du ' + (m.start ? dateFr(m.start) : '…')}</button></div>`;
+  } else if (m.type === 'adduser') {
+    c = `<h2>Ajouter un utilisateur</h2>
+      <p class="small muted">La personne se connectera ensuite avec ce compte Google, sans validation supplémentaire.</p>
+      <label class="field"><span>Adresse e-mail du compte Google</span><input id="f-uemail" type="email" value="${esc(m.email || '')}" data-input="modalUEmail" autocomplete="off"></label>
+      <label class="field"><span>Nom</span><input id="f-uname" value="${esc(m.name || '')}" data-input="modalUName" maxlength="60" autocomplete="off"></label>
+      <div class="field"><span>Rôle</span><div class="seg">${['volunteer', 'admin', 'master'].map(r => `<button class="${m.role === r ? 'on' : ''}" data-act="adduserrole" data-v="${r}">${LIBELLES_ROLES[r]}</button>`).join('')}</div></div>
+      <div class="row end gap"><button class="btn ghost" data-act="closemodal">Annuler</button>
+      <button class="btn primary" data-act="addusergo" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Ajout…' : 'Ajouter'}</button></div>`;
   } else if (m.type === 'logoutall') {
     c = `<h2>Déconnecter tous les appareils ?</h2><p>Tous les téléphones et PC, y compris le vôtre, devront se reconnecter avec Google. Les ventes pas encore envoyées restent sur leur appareil et partiront après la reconnexion.</p>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal">Retour</button><button class="btn danger" data-act="logoutallgo">Tout déconnecter</button></div>`;
@@ -1106,6 +1235,16 @@ document.addEventListener('click', e => {
     case 'clearclient': S.sale.clientId = null; sauverVente(); break;
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
+    case 'acces': S.view = 'acces'; window.scrollTo(0, 0); render(); chargerAcces(); return;
+    case 'reloadacc': chargerAcces(); return;
+    case 'acctab': S.acc.tab = v; break;
+    case 'setrole': { const u = S.acc.users.find(x => x.email === id);
+      majUtilisateur(id, { role: v }, (u.name || id) + ' : ' + LIBELLES_ROLES[v]); return; }
+    case 'toggleblock': { const u = S.acc.users.find(x => x.email === id);
+      majUtilisateur(id, { blocked: !u.blocked }, (u.name || id) + (u.blocked ? ' débloqué' : ' bloqué (déconnecté en moins d\'une minute)')); return; }
+    case 'adduserask': S.ui.modal = { type: 'adduser', email: '', name: '', role: 'volunteer' }; render(); setTimeout(() => { const i = document.getElementById('f-uemail'); if (i) i.focus(); }, 0); return;
+    case 'adduserrole': S.ui.modal.role = v; break;
+    case 'addusergo': ajouterUtilisateur(S.ui.modal); return;
     case 'config': S.view = 'config'; S.conf.resultat = null; window.scrollTo(0, 0); render(); chargerConfig(); return;
     case 'reloadconf': chargerConfig(); return;
     case 'seasonask': { const i = S.conf.info, auj = aujourdhui(); S.ui.modal = { type: 'season', start: i && i.prochaine <= auj ? i.prochaine : auj }; break; }
@@ -1177,6 +1316,9 @@ function surSaisie(e) {
   }
   const k = e.target.dataset.input;
   if (!k) return;
+  if (k === 'modalUEmail') { S.ui.modal.email = e.target.value; return; }
+  if (k === 'modalUName') { S.ui.modal.name = e.target.value; return; }
+  if (k === 'accsearch') { S.acc.search = e.target.value; render(); return; }
   if (k === 'modalReason') { S.ui.modal.reason = e.target.value; return; }
   if (k === 'histsearch') { S.hist.search = e.target.value; S.hist.shown = 40; render(); return; }
   if (k === 'modalName') { S.ui.modal.name = e.target.value; return; } // pas de réaffichage pendant la frappe
@@ -1188,6 +1330,7 @@ function surSaisie(e) {
 }
 
 document.addEventListener('change', e => {
+  if (e.target.dataset.droit) { majDroit(e.target.dataset.droit, e.target.dataset.role, e.target.checked); return; }
   if (e.target.dataset.change === 'seasonstart') { if (S.ui.modal) S.ui.modal.start = e.target.value; render(); return; }
   if (e.target.dataset.change === 'stdate' && e.target.value) { S.st.date = e.target.value; return; }
   if (e.target.dataset.ardcheck) { S.ard.selected[e.target.dataset.ardcheck] = e.target.checked; render(); return; }

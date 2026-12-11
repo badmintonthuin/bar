@@ -277,3 +277,17 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 .jauge span { display: block; height: 100%; background: var(--vert-2); }
 .jauge span.warn { background: var(--rouge); }
 @media (max-width: 560px) { .conf dl { grid-template-columns: 1fr; gap: .1rem; } .conf dd { margin-bottom: .5rem; } }
+
+/* Utilisateurs et accès */
+.userlist { display: flex; flex-direction: column; gap: .5rem; margin-bottom: .8rem; }
+.usercard { background: var(--carte); border-radius: var(--rayon); box-shadow: var(--ombre); padding: .75rem .9rem; display: flex; justify-content: space-between; align-items: center; gap: .8rem; flex-wrap: wrap; border: 2px solid transparent; }
+.usercard.pending { border-color: #f1c75a; background: var(--ambre-clair); }
+.usercard.blocked { opacity: .6; }
+.uinfo { display: flex; flex-direction: column; gap: .15rem; min-width: 0; }
+.uinfo .small { overflow-wrap: anywhere; }
+.uactions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.seg.roles button { padding: 0 .7rem; }
+.seg.roles button:disabled { opacity: 1; }
+.seg.roles button.on { background: var(--vert); color: #fff; }
+.droits td input { width: 22px; height: 22px; accent-color: var(--vert); }
+.droits td:not(:first-child), .droits th:not(:first-child) { text-align: center !important; width: 6rem; }
