@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -343,13 +343,13 @@ function vueArdoises() {
 /* ---------------- Stocks ---------------- */
 
 const MODES_STOCK = {
-  entree: { titre: 'Livraison', fait: 'Livraison enregistrée', bouton: 'Enregistrer la livraison', aide: 'ex. Livraison Michot' },
-  sortie: { titre: 'Sortie', fait: 'Sortie enregistrée', bouton: 'Enregistrer la sortie', aide: 'ex. casse, périmé, inventaire du 02/11' },
-  transfert: { titre: 'Transfert', fait: 'Transfert enregistré', bouton: 'Enregistrer le transfert', aide: 'facultatif' },
+  entree: { titre: 'Livraison', fait: 'Livraison enregistrée', bouton: 'Enregistrer la livraison', aide: 'ex. Livraison fournisseur X le 01/01/2027' },
+  sortie: { titre: 'Sortie', fait: 'Sortie enregistrée', bouton: 'Enregistrer la sortie', aide: 'ex. casse, périmé, inventaire du 02/11/2026' },
+  transfert: { titre: 'Transfert', fait: 'Transfert enregistré', bouton: 'Enregistrer le transfert', aide: 'ex. réassort pour le tournoi' },
 };
 
 function peutGererStock() { return !!(S.data && S.data.permissions && S.data.permissions.gererStock); }
-function peutVoirStock() { const r = S.user && S.user.role; return r === 'master' || r === 'admin' || peutGererStock(); }
+function peutVoirStock() { return peutGererStock(); } // accès réglé dans l'onglet Réglages du Sheet
 
 function stockLieu(pid, lieu) {
   const s = S.data && S.data.stock && S.data.stock[pid];
@@ -456,7 +456,7 @@ function vueSaisieStock() {
           : `<div class="field"><span>Lieu</span><div class="seg">${LIEUX.map(l => `<button class="${S.st.location === l ? 'on' : ''}" data-act="stloc" data-v="${l}">${l}</button>`).join('')}</div></div>`}
         <label class="field"><span>Date</span><input type="date" id="st-date" value="${esc(S.st.date)}" data-change="stdate"></label>
       </div>
-      <label class="field"><span>Commentaire <em>(${esc(info.aide)})</em></span><input id="st-comment" value="${esc(S.st.comment)}" data-input="stcomment" maxlength="200" autocomplete="off"></label>
+      <label class="field"><span>Commentaire <em>(facultatif)</em></span><input id="st-comment" value="${esc(S.st.comment)}" data-input="stcomment" maxlength="200" autocomplete="off" placeholder="${esc(info.aide)}"></label>
     </div>
     ${lignes.length ? `<div class="card recap"><div class="row gap"><strong>Votre saisie</strong><button class="link danger" data-act="stclear">Vider</button></div>
       <p>${lignes.map(l => { const res = m === 'entree' ? null : stockLieu(l.p.id, lieuAffiche).qte - l.q;
