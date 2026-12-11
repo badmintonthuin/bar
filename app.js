@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -305,6 +305,8 @@ function vueArdoises() {
   const nb = liste.reduce((t, x) => t + x.ventes.length, 0);
   const sel = selection();
   const modes = (S.data.paymentMethods || []).filter(m => sansAccent(m) !== 'impaye');
+  // Par défaut (ancien serveur sans réglage), tout le monde peut régler
+  const peutRegler = !(S.data.permissions && S.data.permissions.reglerArdoises === false);
   return titre + `
     <div class="ardsum"><div><span class="muted small">À encaisser</span><strong>${euro(totalGeneral)}</strong></div>
       <div><span class="muted small">Ardoises</span><strong>${nb}</strong></div><div><span class="muted small">Clients</span><strong>${liste.length}</strong></div></div>
@@ -322,15 +324,15 @@ function vueArdoises() {
           <span class="ardtot">${euro(x.total)}<span class="chev">${ouvert ? '▴' : '▾'}</span></span>
         </button>
         ${ouvert ? `<div class="ardbody">
-          ${x.ventes.map(v => `<label class="ardsale">
-            <input type="checkbox" data-ardcheck="${esc(v.id)}" ${S.ard.selected[v.id] ? 'checked' : ''}>
+          ${x.ventes.map(v => `<label class="ardsale ${peutRegler ? '' : 'readonly'}">
+            ${peutRegler ? `<input type="checkbox" data-ardcheck="${esc(v.id)}" ${S.ard.selected[v.id] ? 'checked' : ''}>` : '<span></span>'}
             <span class="ardinfo"><span><strong>${dateFr(v.date)}</strong> · ${esc(v.location)}</span><span class="muted small">${esc(resumeLignes(v.lines))}</span></span>
             <span class="ardamt">${euro(v.total)}</span></label>`).join('')}
-          <div class="pay"><span class="small muted">Paiement du règlement</span>
+          ${peutRegler ? `<div class="pay"><span class="small muted">Paiement du règlement</span>
             <div class="paygrid">${modes.map(m => `<button class="${S.ard.payment === m ? 'on' : ''}" data-act="ardpay" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div></div>
           <button class="btn primary big full" data-act="ardsettle" ${sel.ventes.length && S.ard.payment && !S.ui.busy && enLigne() ? '' : 'disabled'}>
             ${S.ui.busy ? 'Enregistrement…' : !sel.ventes.length ? 'Cochez au moins une ardoise' : !S.ard.payment ? 'Choisissez le paiement' : 'Régler ' + euro(sel.total) + ' (' + sel.ventes.length + ' ardoise' + (sel.ventes.length > 1 ? 's' : '') + ')'}</button>
-          ${enLigne() ? '' : '<p class="small muted">Le règlement demande une connexion Internet.</p>'}
+          ${enLigne() ? '' : '<p class="small muted">Le règlement demande une connexion Internet.</p>'}` : '<p class="note warn">Le règlement des ardoises est réservé à un administrateur.</p>'}
         </div>` : ''}
       </div>`;
     }).join('') || '<p class="muted empty">Aucune ardoise en cours. 🎉</p>'}
