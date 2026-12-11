@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.4.2';
+const VERSION = '0.4.3';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -25,7 +25,7 @@ const S = {
   toast: null,
   installPrompt: null,
   ardoises: null,             // liste chargée depuis le serveur (écran Ardoises)
-  st: { tab: 'etat', search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
+  st: { tab: 'etat', inactifs: false, search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
   ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
 };
 
@@ -362,10 +362,19 @@ function stockLieu(pid, lieu) {
   return { qte: qte, min: min, bas: min != null && qte < min };
 }
 
+function actifA(p, lieu) { return lieu === 'Thuin' ? !!p.activeThuin : !!p.activeThuillies; }
+
+// Un produit inactif n'a pas d'alerte : on ne le recommande pas.
+function enAlerte(p, lieu) { return actifA(p, lieu) && stockLieu(p.id, lieu).bas; }
+
+// Produit affiché pour ces lieux : actif à l'un d'eux, ou avec du stock restant (à sortir ou transférer).
+function utileParDefaut(p, lieux) { return lieux.some(l => actifA(p, l) || stockLieu(p.id, l).qte !== 0); }
+function produitUtile(p, lieux) { return S.st.inactifs || utileParDefaut(p, lieux); }
+
 function nbAlertes() {
   if (!S.data) return 0;
   let n = 0;
-  S.data.products.forEach(p => LIEUX.forEach(l => { if (stockLieu(p.id, l).bas) n++; }));
+  S.data.products.forEach(p => LIEUX.forEach(l => { if (enAlerte(p, l)) n++; }));
   return n;
 }
 
@@ -414,31 +423,43 @@ function vueStock() {
     ${S.st.tab === 'saisie' && gerer ? vueSaisieStock() : vueEtatStock()}`;
 }
 
-function filtresProduits(prefixe) {
+function filtresProduits(prefixe, lieux) {
+  const cats = S.data.categories.filter(k => S.data.products.some(p => p.category === k && produitUtile(p, lieux)));
+  const caches = S.data.products.filter(p => !utileParDefaut(p, lieux)).length;
   return `<div class="toolbar">
-    <div class="tabs">${(prefixe || '') + S.data.categories.map(k => `<button class="${!S.st.search && S.st.cat === k ? 'on' : ''}" data-act="stcat" data-v="${esc(k)}">${esc(k)}</button>`).join('')}</div>
+    <div class="tabs">${(prefixe || '') + cats.map(k => `<button class="${!S.st.search && S.st.cat === k ? 'on' : ''}" data-act="stcat" data-v="${esc(k)}">${esc(k)}</button>`).join('')}</div>
     <input type="search" id="f-stsearch" placeholder="Rechercher…" value="${esc(S.st.search)}" data-input="stsearch" autocomplete="off">
+    ${caches ? `<button class="btn small ghost" data-act="stinactifs">${S.st.inactifs ? 'Masquer les inactifs' : 'Afficher les inactifs (' + caches + ')'}</button>` : ''}
   </div>`;
 }
 
-function produitsFiltres() {
+function produitsFiltres(lieux) {
   const q = sansAccent(S.st.search);
-  return S.data.products.filter(p => q ? sansAccent(p.name).indexOf(q) >= 0 : (S.st.cat === '*' || p.category === S.st.cat));
+  // La recherche trouve tous les produits, actifs ou non
+  if (q) return S.data.products.filter(p => sansAccent(p.name).indexOf(q) >= 0);
+  return S.data.products.filter(p => (S.st.cat === '*' || p.category === S.st.cat) && produitUtile(p, lieux));
+}
+
+function marqueInactif(p, lieux) {
+  const inactifs = lieux.filter(l => !actifA(p, l));
+  if (!inactifs.length) return '';
+  return `<span class="tag grey">${inactifs.length === LIEUX.length ? 'inactif' : 'inactif à ' + inactifs.join(', ')}</span>`;
 }
 
 function vueEtatStock() {
-  let produits = produitsFiltres();
-  if (S.st.alertes) produits = S.data.products.filter(p => LIEUX.some(l => stockLieu(p.id, l).bas));
+  let produits = produitsFiltres(LIEUX);
+  if (S.st.alertes) produits = S.data.products.filter(p => LIEUX.some(l => enAlerte(p, l)));
   const n = nbAlertes();
   const cellule = (p, l) => { const s = stockLieu(p.id, l);
-    return `<td class="${s.bas ? 'low' : ''}"><strong>${s.qte}</strong>${s.min ? `<span class="small muted"> / min ${s.min}</span>` : ''}</td>`; };
+    if (!actifA(p, l) && s.qte === 0) return '<td class="muted" title="Inactif ici">—</td>';
+    return `<td class="${enAlerte(p, l) ? 'low' : ''}"><strong>${s.qte}</strong>${s.min && actifA(p, l) ? `<span class="small muted"> / min ${s.min}</span>` : ''}</td>`; };
   return `<div class="alertbar ${n ? 'warn' : 'ok'}">
       <span>${n ? `🚨 <strong>${n} alerte${n > 1 ? 's' : ''}</strong> : produit sous le seuil minimum` : '✅ Aucun produit sous le seuil minimum'}</span>
       ${n ? `<button class="btn small" data-act="stalertes">${S.st.alertes ? 'Tout afficher' : 'Voir les alertes'}</button>` : ''}</div>
-    ${S.st.alertes ? '' : filtresProduits(`<button class="${!S.st.search && S.st.cat === '*' ? 'on' : ''}" data-act="stcat" data-v="*">Tous</button>`)}
+    ${S.st.alertes ? '' : filtresProduits(`<button class="${!S.st.search && S.st.cat === '*' ? 'on' : ''}" data-act="stcat" data-v="*">Tous</button>`, LIEUX)}
     <div class="card tablecard"><table class="stocktable">
       <thead><tr><th>Produit</th><th>Thuin</th><th>Thuillies</th></tr></thead>
-      <tbody>${produits.map(p => `<tr><td>${esc(p.name)}<span class="small muted"> · ${esc(p.category)}</span></td>${cellule(p, 'Thuin')}${cellule(p, 'Thuillies')}</tr>`).join('')
+      <tbody>${produits.map(p => `<tr><td>${esc(p.name)}<span class="small muted"> · ${esc(p.category)}</span> ${marqueInactif(p, LIEUX)}</td>${cellule(p, 'Thuin')}${cellule(p, 'Thuillies')}</tr>`).join('')
         || '<tr><td colspan="3" class="muted">Aucun produit.</td></tr>'}</tbody></table></div>
     <p class="small muted">Stocks calculés à partir de l'onglet StockMovements ; seuils lus dans StockReport.</p>`;
 }
@@ -446,6 +467,7 @@ function vueEtatStock() {
 function vueSaisieStock() {
   const m = S.st.mode, info = MODES_STOCK[m];
   const lieuAffiche = m === 'transfert' ? S.st.from : S.st.location;
+  const lieuxConcernes = m === 'transfert' ? [S.st.from, S.st.to] : [S.st.location];
   const lignes = lignesStock();
   const enligne = enLigne();
   return `<div class="card stockform">
@@ -461,9 +483,9 @@ function vueSaisieStock() {
     ${lignes.length ? `<div class="card recap"><div class="row gap"><strong>Votre saisie</strong><button class="link danger" data-act="stclear">Vider</button></div>
       <p>${lignes.map(l => { const res = m === 'entree' ? null : stockLieu(l.p.id, lieuAffiche).qte - l.q;
         return `<span class="chip">${esc(l.p.name)} : <strong>${m === 'entree' ? '+' : '−'}${l.q}</strong>${res !== null && res < 0 ? ' <span class="error-text">(stock négatif)</span>' : ''}</span>`; }).join(' ')}</p></div>` : ''}
-    ${filtresProduits()}
-    <div class="stlist">${produitsFiltres().map(p => { const q = S.st.items[p.id] || 0, s = stockLieu(p.id, lieuAffiche);
-      return `<div class="strow ${q ? 'in' : ''}"><div><strong>${esc(p.name)}</strong><span class="small ${s.bas ? 'error-text' : 'muted'}">Stock ${esc(lieuAffiche)} : ${s.qte}</span></div>
+    ${filtresProduits('', lieuxConcernes)}
+    <div class="stlist">${produitsFiltres(lieuxConcernes).map(p => { const q = S.st.items[p.id] || 0, s = stockLieu(p.id, lieuAffiche);
+      return `<div class="strow ${q ? 'in' : ''}"><div><strong>${esc(p.name)} ${marqueInactif(p, lieuxConcernes)}</strong><span class="small ${s.bas ? 'error-text' : 'muted'}">Stock ${esc(lieuAffiche)} : ${s.qte}</span></div>
         <div class="qty"><button data-act="stminus" data-id="${esc(p.id)}" ${q ? '' : 'disabled'} aria-label="Moins">−</button>
         <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" id="stq-${esc(p.id)}" data-stq="${esc(p.id)}" value="${q || ''}" placeholder="0" autocomplete="off">
         <button data-act="stplus" data-id="${esc(p.id)}" aria-label="Plus">+</button></div></div>`; }).join('') || '<p class="muted">Aucun produit.</p>'}</div>
@@ -849,6 +871,7 @@ document.addEventListener('click', e => {
     case 'stock': ouvrirStock(); window.scrollTo(0, 0); break;
     case 'sttab': S.st.tab = v; break;
     case 'stcat': S.st.cat = v; S.st.search = ''; break;
+    case 'stinactifs': S.st.inactifs = !S.st.inactifs; break;
     case 'stalertes': S.st.alertes = !S.st.alertes; break;
     case 'stmode': S.st.mode = v; break;
     case 'stloc': S.st.location = v; break;

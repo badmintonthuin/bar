@@ -253,3 +253,5 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 .strow .qty button { width: 44px; }
 .stockbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; padding: .6rem .8rem; padding-bottom: max(.6rem, env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--fond) 30%); }
 .stockbar .btn { max-width: 900px; margin: 0 auto; display: flex; }
+
+.tag.grey { background: var(--fond); color: var(--gris); font-weight: 600; }
