@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.5.1';
+const VERSION = '0.6.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -26,7 +26,8 @@ const S = {
   installPrompt: null,
   ardoises: null,             // liste chargée depuis le serveur (écran Ardoises)
   hist: { list: null, loading: false, error: '', search: '', loc: 'Tous', periode: '7', shown: 40, open: null },
-  edit: null,                 // vente en cours de modification (depuis l'historique)
+  edit: null,
+  conf: { info: null, loading: false, error: '', resultat: null },                 // vente en cours de modification (depuis l'historique)
   st: { tab: 'etat', inactifs: false, search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
   ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
 };
@@ -480,6 +481,78 @@ async function annulerVente(id, motif) {
   }
 }
 
+/* ---------------- Configuration ---------------- */
+
+async function chargerConfig() {
+  S.conf.loading = true; S.conf.error = ''; render();
+  try { S.conf.info = await api('seasonInfo'); }
+  catch (e) { if (erreurSession(e)) return; S.conf.error = e.code === 'NETWORK' ? 'La configuration demande une connexion Internet.' : e.message; }
+  S.conf.loading = false; render();
+}
+
+function veille(iso) { const [y, m, d] = iso.split('-').map(Number); const x = new Date(y, m - 1, d - 1);
+  return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }
+
+function vueConfiguration() {
+  const titre = `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Configuration</h2>
+    <button class="btn ghost small" data-act="reloadconf" ${S.conf.loading ? 'disabled' : ''}>Actualiser</button></div>`;
+  const i = S.conf.info;
+  if (S.conf.loading && !i) return titre + '<div class="spinner"></div>';
+  if (S.conf.error && !i) return titre + `<div class="card"><p class="note error">${esc(S.conf.error)}</p><button class="btn primary" data-act="reloadconf">Réessayer</button></div>`;
+  if (!i) return titre;
+  const master = S.user && S.user.role === 'master';
+  const aujourd = aujourdhui();
+  const pct = Math.round(i.capacity.cells / i.capacity.limit * 1000) / 10;
+  const res = S.conf.resultat;
+  return titre + `
+    ${res ? `<div class="card success"><h3>✅ Nouvelle saison créée</h3>
+      <p>L'application utilise maintenant <a href="${esc(res.url)}" target="_blank" rel="noopener">${esc(res.name)}</a>, à partir du ${dateFr(res.start)}.</p>
+      <ul class="small"><li>${res.stockLines} lignes de stock reportées</li><li>${res.ardoises} ardoise(s) impayée(s) reportée(s)</li>
+      <li>${res.moved} vente(s) et ${res.movedMovements} mouvement(s) datés à partir du ${dateFr(res.start)} déplacés depuis l'ancien fichier</li>
+      <li>${res.rapports} dates de Rapports mises à jour</li></ul>
+      <p class="small muted">L'ancien fichier reste disponible comme archive.</p></div>` : ''}
+    <div class="card conf">
+      <h3>Saison en cours</h3>
+      <dl>
+        <dt>Fichier</dt><dd><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.fichier)}</a></dd>
+        <dt>Début</dt><dd>${i.debut ? dateFr(i.debut) : '—'}</dd>
+        <dt>Fin prévue</dt><dd>${dateFr(veille(i.prochaine))}</dd>
+        <dt>Prochaine saison</dt><dd>${dateFr(i.prochaine)}</dd>
+        <dt>Passage automatique</dt><dd>${i.auto ? (i.declencheur ? '✅ activé : le nouveau fichier sera créé dans la nuit du ' + dateFr(i.prochaine)
+          : '⚠️ activé dans Réglages, mais la vérification de nuit n\'a pas pu être programmée') : 'désactivé (onglet Réglages)'}</dd>
+      </dl>
+      ${master ? `<button class="btn" data-act="seasonask">Créer la nouvelle saison maintenant…</button>
+        <p class="small muted">À utiliser si le passage automatique est désactivé ou si la date est dépassée. Les ventes encodées entre-temps dans l'ancien fichier sont déplacées.</p>`
+        : '<p class="small muted">La création d\'une nouvelle saison est réservée au master.</p>'}
+    </div>
+    <div class="card conf">
+      <h3>Taille du fichier</h3>
+      <div class="jauge"><span style="width:${Math.min(pct, 100)}%" class="${i.capacity.warn ? 'warn' : ''}"></span></div>
+      <p class="small muted">${i.capacity.cells.toLocaleString('fr-BE')} cellules sur 10 000 000 (${pct} %). Au-delà de 80 %, créez la nouvelle saison.</p>
+    </div>
+    <div class="card conf">
+      <h3>Réglages</h3>
+      <p class="small">Les droits (ardoises, stock, historique), la date de début de saison et le passage automatique se modifient dans l'onglet <strong>Réglages</strong> du fichier. Un changement prend effet en moins d'une minute.</p>
+      ${master ? `<h3>Sécurité</h3><p class="small">Téléphone perdu ou bénévole qui part : déconnectez tous les appareils. Chacun devra se reconnecter avec Google.</p>
+        <button class="btn danger" data-act="logoutallask">Déconnecter tous les appareils…</button>` : ''}
+    </div>`;
+}
+
+async function creerSaison(debut) {
+  if (S.ui.busy) return;
+  S.ui.busy = true; render();
+  try {
+    const d = await api('newSeason', { start: debut }, 300000);
+    S.ui.busy = false; S.ui.modal = null; S.conf.resultat = d;
+    notifier('Nouvelle saison créée', 'ok');
+    chargerConfig(); charger(true);
+  } catch (e) {
+    S.ui.busy = false;
+    if (erreurSession(e)) return;
+    notifier(e.code === 'NETWORK' ? 'Pas de réponse du serveur. Vérifiez dans Configuration avant de réessayer.' : e.message, 'error');
+  }
+}
+
 /* ---------------- Stocks ---------------- */
 
 const MODES_STOCK = {
@@ -840,13 +913,14 @@ function vueAccueil() {
     ${admin || peutVoirStock() ? `<h3 class="section">Espace administration</h3>
     <div class="tiles admin">
       ${peutVoirStock() ? tuile('stock', '◫', 'Stocks & inventaires', (() => { const n = nbAlertes(); return n ? n + ' produit' + (n > 1 ? 's' : '') + ' sous le seuil · livraisons, sorties, transferts' : 'Livraisons, sorties, transferts et état des stocks'; })(), 'wide') : ''}
-      ${admin ? tuile('soon', '⚙', 'Configuration', 'Fichier de la saison, utilisateurs', 'wide', true) : ''}
+      ${admin ? tuile('config', '⚙', 'Configuration', 'Saison en cours, nouvelle saison, taille du fichier, sécurité', 'wide') : ''}
     </div>` : ''}
   </div>`;
 }
 
 function vuePrincipale() {
   if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
+  if (S.view === 'config') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueConfiguration()}</div></main>`;
   if (S.view === 'historique') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueHistorique()}</div></main>`;
   if (S.view === 'stock') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="stockpage">${vueStock()}</div></main>`;
   if (S.view === 'ardoises') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueArdoises()}</div></main>`;
@@ -973,6 +1047,21 @@ function vueModal() {
   } else if (m.type === 'clear') {
     c = `<h2>Vider le panier ?</h2><div class="row end gap"><button class="btn ghost" data-act="closemodal">Non</button>
       <button class="btn primary" data-act="clearcart">Oui, vider</button></div>`;
+  } else if (m.type === 'season') {
+    const i = S.conf.info, max = aujourdhui();
+    c = `<h2>Créer la nouvelle saison</h2>
+      <label class="field"><span>Date de début de la nouvelle saison</span><input type="date" id="f-season" value="${esc(m.start)}" max="${max}" data-change="seasonstart"></label>
+      <ul class="small"><li>Le fichier actuel est copié (produits, clients, utilisateurs, formules, Rapports, réglages).</li>
+      <li>Ventes et mouvements sont vidés ; le stock de chaque produit est reporté.</li>
+      <li>Les ardoises impayées sont reportées.</li>
+      <li>Les ventes et mouvements datés à partir de cette date sont déplacés dans le nouveau fichier.</li>
+      <li>L'application utilise ensuite le nouveau fichier ; l'ancien reste comme archive.</li></ul>
+      <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
+      <div class="row end gap"><button class="btn ghost" data-act="closemodal" ${S.ui.busy ? 'disabled' : ''}>Retour</button>
+      <button class="btn primary" data-act="seasongo" ${S.ui.busy || !m.start || m.start > max || (i && i.debut && m.start <= i.debut) ? 'disabled' : ''}>${S.ui.busy ? 'Création en cours…' : 'Créer la saison du ' + (m.start ? dateFr(m.start) : '…')}</button></div>`;
+  } else if (m.type === 'logoutall') {
+    c = `<h2>Déconnecter tous les appareils ?</h2><p>Tous les téléphones et PC, y compris le vôtre, devront se reconnecter avec Google. Les ventes pas encore envoyées restent sur leur appareil et partiront après la reconnexion.</p>
+      <div class="row end gap"><button class="btn ghost" data-act="closemodal">Retour</button><button class="btn danger" data-act="logoutallgo">Tout déconnecter</button></div>`;
   } else if (m.type === 'cancelsale') {
     const v = venteDe(m.id);
     c = `<h2>Annuler cette vente ?</h2>
@@ -1017,6 +1106,12 @@ document.addEventListener('click', e => {
     case 'clearclient': S.sale.clientId = null; sauverVente(); break;
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
+    case 'config': S.view = 'config'; S.conf.resultat = null; window.scrollTo(0, 0); render(); chargerConfig(); return;
+    case 'reloadconf': chargerConfig(); return;
+    case 'seasonask': { const i = S.conf.info, auj = aujourdhui(); S.ui.modal = { type: 'season', start: i && i.prochaine <= auj ? i.prochaine : auj }; break; }
+    case 'seasongo': creerSaison(S.ui.modal.start); return;
+    case 'logoutallask': S.ui.modal = { type: 'logoutall' }; break;
+    case 'logoutallgo': S.ui.modal = null; api('logoutAll').then(() => deconnecter(true)).catch(err => { if (!erreurSession(err)) notifier(err.message, 'error'); }); return;
     case 'historique': S.view = 'historique'; S.hist.open = null; window.scrollTo(0, 0); render(); chargerHistorique(); return;
     case 'reloadhist': chargerHistorique(); return;
     case 'histloc': S.hist.loc = v; S.hist.shown = 40; break;
@@ -1093,6 +1188,7 @@ function surSaisie(e) {
 }
 
 document.addEventListener('change', e => {
+  if (e.target.dataset.change === 'seasonstart') { if (S.ui.modal) S.ui.modal.start = e.target.value; render(); return; }
   if (e.target.dataset.change === 'stdate' && e.target.value) { S.st.date = e.target.value; return; }
   if (e.target.dataset.ardcheck) { S.ard.selected[e.target.dataset.ardcheck] = e.target.checked; render(); return; }
   if (e.target.dataset.change === 'date' && e.target.value) {

@@ -265,3 +265,15 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 
 /* Téléphone : messages en haut, pour ne jamais cacher un bouton du bas */
 @media (max-width: 899px) { .toast { bottom: auto; top: calc(max(.55rem, env(safe-area-inset-top)) + 58px); } }
+
+/* Configuration */
+.card.conf { margin-bottom: .9rem; }
+.card.conf h3, .card.success h3 { margin: 0 0 .7rem; font-size: 1.05rem; }
+.card.success { background: var(--vert-clair); margin-bottom: .9rem; }
+.conf dl { display: grid; grid-template-columns: max-content 1fr; gap: .45rem 1rem; margin: 0 0 1rem; }
+.conf dt { color: var(--gris); }
+.conf dd { margin: 0; font-weight: 600; }
+.jauge { height: 12px; background: var(--fond); border-radius: 999px; overflow: hidden; margin-bottom: .5rem; }
+.jauge span { display: block; height: 100%; background: var(--vert-2); }
+.jauge span.warn { background: var(--rouge); }
+@media (max-width: 560px) { .conf dl { grid-template-columns: 1fr; gap: .1rem; } .conf dd { margin-bottom: .5rem; } }
