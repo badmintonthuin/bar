@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.2.2';
+const VERSION = '0.3.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -24,6 +24,8 @@ const S = {
   envoyees: [],               // ventes envoyées depuis le dernier chargement (stock affiché)
   toast: null,
   installPrompt: null,
+  ardoises: null,             // liste chargée depuis le serveur (écran Ardoises)
+  ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
 };
 
 // Le vendredi, on est à Thuillies ; les autres jours, à Thuin.
@@ -209,13 +211,14 @@ async function validerVente() {
   try {
     await api('createSale', { sale: vente });
     S.envoyees.push(vente);
+    ajouterArdoiseLocale(vente);
     finVente(vente, 'Vente enregistrée · ' + euro(vente.total), 'ok');
     setTimeout(() => charger(true), 1500);
   } catch (e) {
     if (e.code === 'NETWORK' || e.code === 'BUSY' || ['AUTH_REQUIRED', 'AUTH_EXPIRED', 'AUTH_INVALID'].indexOf(e.code) >= 0) {
       // Filet de sécurité : la vente est gardée sur l'appareil et renvoyée automatiquement.
       vente.offline = e.code === 'NETWORK';
-      S.queue.push(vente); ecrire(K.queue, S.queue);
+      S.queue.push(vente); ecrire(K.queue, S.queue); ajouterArdoiseLocale(vente);
       finVente(vente, e.code === 'NETWORK' || e.code === 'BUSY'
         ? 'Pas de réseau : vente gardée sur l\'appareil, envoi automatique dès que possible'
         : 'Session expirée : vente gardée sur l\'appareil, reconnectez-vous pour l\'envoyer', 'warn');
@@ -225,6 +228,113 @@ async function validerVente() {
       if (!erreurSession(e)) notifier(e.message, 'error');
     }
   }
+}
+
+function ajouterArdoiseLocale(v) {
+  if (!S.data || sansAccent(v.payment_method) !== 'impaye') return;
+  S.data.ardoises = S.data.ardoises || {};
+  S.data.ardoises[v.client_id] = Math.round(((S.data.ardoises[v.client_id] || 0) + v.total) * 100) / 100;
+}
+function ardoiseDe(c) { return c && S.data && S.data.ardoises ? (S.data.ardoises[c.id] || 0) : 0; }
+
+/* ---------------- Ardoises ---------------- */
+
+async function chargerArdoises() {
+  S.ard.loading = true; S.ard.error = ''; render();
+  try {
+    const d = await api('ardoises');
+    S.ardoises = d.ardoises;
+    // Met aussi à jour les totaux affichés dans l'écran de vente
+    if (S.data) { S.data.ardoises = {}; d.ardoises.forEach(c => { S.data.ardoises[c.clientId] = c.total; }); }
+  } catch (e) {
+    if (erreurSession(e)) return;
+    S.ard.error = e.code === 'NETWORK' ? 'Les ardoises demandent une connexion Internet.' : e.message;
+  }
+  S.ard.loading = false; render();
+}
+
+function ventesVisibles(c) {
+  return S.ard.loc === 'Tous' ? c.sales : c.sales.filter(v => v.location === S.ard.loc);
+}
+
+function ouvrirArdoise(clientId) {
+  if (S.ard.open === clientId) { S.ard.open = null; return; }
+  const c = S.ardoises.find(x => x.clientId === clientId);
+  S.ard.open = clientId; S.ard.payment = null; S.ard.selected = {};
+  ventesVisibles(c).forEach(v => { S.ard.selected[v.id] = true; }); // toutes cochées par défaut
+}
+
+function selection() {
+  const c = S.ardoises && S.ardoises.find(x => x.clientId === S.ard.open);
+  if (!c) return { ventes: [], total: 0 };
+  const ventes = ventesVisibles(c).filter(v => S.ard.selected[v.id]);
+  return { c: c, ventes: ventes, total: Math.round(ventes.reduce((t, v) => t + v.total, 0) * 100) / 100 };
+}
+
+async function reglerArdoises() {
+  const sel = selection();
+  if (!sel.ventes.length || !S.ard.payment || S.ui.busy) return;
+  S.ui.busy = true; render();
+  try {
+    const d = await api('settleArdoises', { saleIds: sel.ventes.map(v => v.id), payment_method: S.ard.payment });
+    S.ui.busy = false; S.ard.open = null;
+    notifier('Ardoise de ' + sel.c.clientName + ' réglée : ' + euro(d.total) + ' en ' + S.ard.payment, 'ok');
+    await chargerArdoises();
+  } catch (e) {
+    S.ui.busy = false;
+    if (erreurSession(e)) return;
+    notifier(e.code === 'NETWORK' ? 'Pas de réseau : règlement non enregistré. Réessayez quand le réseau revient.' : e.message, 'error');
+  }
+}
+
+function resumeLignes(lines) {
+  return lines.map(l => l.quantity + '× ' + l.name).join(', ');
+}
+
+function vueArdoises() {
+  const titre = `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Ardoises en cours</h2>
+    <button class="btn ghost small" data-act="reloadard" ${S.ard.loading ? 'disabled' : ''}>Actualiser</button></div>`;
+  if (S.ard.loading && !S.ardoises) return titre + '<div class="spinner"></div>';
+  if (S.ard.error && !S.ardoises) return titre + `<div class="card"><p class="note error">${esc(S.ard.error)}</p><button class="btn primary" data-act="reloadard">Réessayer</button></div>`;
+  const q = sansAccent(S.ard.search);
+  const liste = (S.ardoises || []).map(c => {
+    const ventes = ventesVisibles(c);
+    return { c: c, ventes: ventes, total: Math.round(ventes.reduce((t, v) => t + v.total, 0) * 100) / 100 };
+  }).filter(x => x.ventes.length && (!q || sansAccent(x.c.clientName).indexOf(q) >= 0));
+  const totalGeneral = liste.reduce((t, x) => t + x.total, 0);
+  const nb = liste.reduce((t, x) => t + x.ventes.length, 0);
+  const sel = selection();
+  const modes = (S.data.paymentMethods || []).filter(m => sansAccent(m) !== 'impaye');
+  return titre + `
+    <div class="ardsum"><div><span class="muted small">À encaisser</span><strong>${euro(totalGeneral)}</strong></div>
+      <div><span class="muted small">Ardoises</span><strong>${nb}</strong></div><div><span class="muted small">Clients</span><strong>${liste.length}</strong></div></div>
+    <div class="toolbar">
+      <input type="search" id="f-ardsearch" placeholder="Rechercher un client…" value="${esc(S.ard.search)}" data-input="ardsearch" autocomplete="off">
+      <div class="seg small">${['Tous'].concat(LIEUX).map(l => `<button class="${S.ard.loc === l ? 'on' : ''}" data-act="ardloc" data-v="${l}">${l}</button>`).join('')}</div>
+    </div>
+    ${S.ard.error ? `<p class="note error">${esc(S.ard.error)}</p>` : ''}
+    <div class="ardlist">
+    ${liste.map(x => {
+      const ouvert = S.ard.open === x.c.clientId;
+      return `<div class="ardclient ${ouvert ? 'open' : ''}">
+        <button class="ardhead" data-act="ardopen" data-id="${esc(x.c.clientId)}">
+          <span><strong>${esc(x.c.clientName)}</strong><span class="muted small">${x.ventes.length} ardoise${x.ventes.length > 1 ? 's' : ''}</span></span>
+          <span class="ardtot">${euro(x.total)}<span class="chev">${ouvert ? '▴' : '▾'}</span></span>
+        </button>
+        ${ouvert ? `<div class="ardbody">
+          ${x.ventes.map(v => `<label class="ardsale">
+            <input type="checkbox" data-ardcheck="${esc(v.id)}" ${S.ard.selected[v.id] ? 'checked' : ''}>
+            <span class="ardinfo"><span><strong>${dateFr(v.date)}</strong> · ${esc(v.location)}</span><span class="muted small">${esc(resumeLignes(v.lines))}</span></span>
+            <span class="ardamt">${euro(v.total)}</span></label>`).join('')}
+          <div class="pay"><span class="small muted">Paiement du règlement</span>
+            <div class="paygrid">${modes.map(m => `<button class="${S.ard.payment === m ? 'on' : ''}" data-act="ardpay" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div></div>
+          <button class="btn primary big full" data-act="ardsettle" ${sel.ventes.length && S.ard.payment && !S.ui.busy && enLigne() ? '' : 'disabled'}>
+            ${S.ui.busy ? 'Enregistrement…' : !sel.ventes.length ? 'Cochez au moins une ardoise' : !S.ard.payment ? 'Choisissez le paiement' : 'Régler ' + euro(sel.total) + ' (' + sel.ventes.length + ' ardoise' + (sel.ventes.length > 1 ? 's' : '') + ')'}</button>
+          ${enLigne() ? '' : '<p class="small muted">Le règlement demande une connexion Internet.</p>'}
+        </div>` : ''}
+      </div>`;
+    }).join('') || '<p class="muted empty">Aucune ardoise en cours. 🎉</p>'}
+    </div>`;
 }
 
 function finVente(vente, message, type) {
@@ -407,7 +517,7 @@ function vueAccueil() {
     <div class="tiles">
       ${tuile('newsale', '＋', enCours ? 'Reprendre la vente' : 'Nouvelle vente', enCours ? 'Une vente commencée n\'est pas encore validée' : 'Lancer une nouvelle commande au bar', 'main')}
       ${tuile('soon', '↺', 'Modifier / Consulter', 'Rechercher, modifier ou annuler une vente passée', '', true)}
-      ${tuile('soon', '▤', 'Ardoises en cours', 'Consulter et solder les consommations à crédit', 'wide', true)}
+      ${tuile('ardoises', '▤', 'Ardoises en cours', S.data && S.data.ardoises ? (() => { const v = Object.values(S.data.ardoises); return v.length + ' client' + (v.length > 1 ? 's' : '') + ' · ' + euro(v.reduce((a, b) => a + b, 0)) + ' à encaisser'; })() : 'Consulter et solder les consommations à crédit', 'wide')}
     </div>
     ${admin ? `<h3 class="section">Espace administration</h3>
     <div class="tiles admin">
@@ -419,6 +529,7 @@ function vueAccueil() {
 
 function vuePrincipale() {
   if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
+  if (S.view === 'ardoises') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueArdoises()}</div></main>`;
   const corps = S.sale.step === 'details' ? vueDetails() : vueCatalogue();
   return `${vueEntete()}${vueBandeaux()}
     <main class="layout ${S.sale.step === 'catalog' ? 'with-cart' : ''}">
@@ -446,7 +557,7 @@ function vueDetails() {
       </div></div>
     </div>
     <div class="field"><span>Client <em>obligatoire</em></span>
-      ${c ? `<div class="chosen"><div><strong>${esc(c.name)}</strong>${estExterne(c) ? '<span class="tag amber">Tarif 2</span>' : '<span class="tag">Tarif 1</span>'}</div>
+      ${c ? `<div class="chosen"><div><strong>${esc(c.name)}</strong>${estExterne(c) ? '<span class="tag amber">Tarif 2</span>' : '<span class="tag">Tarif 1</span>'}${ardoiseDe(c) ? `<span class="tag red">Ardoise : ${euro(ardoiseDe(c))}</span>` : ''}</div>
         <button class="btn ghost small" data-act="clearclient">Changer</button></div>` : `
       <div class="row gap">
         <input type="search" id="f-client" placeholder="Rechercher un client…" value="${esc(S.ui.clientSearch)}" data-input="clientSearch" autocomplete="off">
@@ -578,6 +689,12 @@ document.addEventListener('click', e => {
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
     case 'home': S.view = 'home'; S.ui.menuOpen = false; S.ui.cartOpen = false; window.scrollTo(0, 0); break;
+    case 'ardoises': S.view = 'ardoises'; S.ard.open = null; window.scrollTo(0, 0); render(); chargerArdoises(); return;
+    case 'reloadard': chargerArdoises(); return;
+    case 'ardloc': S.ard.loc = v; S.ard.open = null; break;
+    case 'ardopen': ouvrirArdoise(id); break;
+    case 'ardpay': S.ard.payment = v; break;
+    case 'ardsettle': reglerArdoises(); return;
     case 'newsale': if (!Object.keys(S.sale.items).length) { S.sale = nouvelleVente(); sauverVente(); } S.view = 'sale'; window.scrollTo(0, 0); break;
     case 'tocatalog': S.sale.step = 'catalog'; sauverVente(); window.scrollTo(0, 0); break;
     case 'todetails': S.sale.step = 'details'; sauverVente(); break;
@@ -603,11 +720,13 @@ document.addEventListener('input', e => {
   const k = e.target.dataset.input;
   if (!k) return;
   if (k === 'modalName') { S.ui.modal.name = e.target.value; return; } // pas de réaffichage pendant la frappe
+  if (k === 'ardsearch') { S.ard.search = e.target.value; render(); return; }
   S.ui[k] = e.target.value;
   render();
 });
 
 document.addEventListener('change', e => {
+  if (e.target.dataset.ardcheck) { S.ard.selected[e.target.dataset.ardcheck] = e.target.checked; render(); return; }
   if (e.target.dataset.change === 'date' && e.target.value) { S.sale.date = e.target.value; S.sale.location = lieuParDefaut(e.target.value); sauverVente(); render(); }
 });
 
