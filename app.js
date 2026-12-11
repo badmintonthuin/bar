@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -17,7 +17,7 @@ const S = {
   data: lire(K.cache),        // dernier chargement (produits, clients, stocks…)
   queue: lire(K.queue) || [], // ventes validées pas encore reçues par le serveur
   failed: lire(K.failed) || [], // ventes refusées par le serveur (à refaire)
-  sale: lire(K.draft) || nouvelleVente(),
+  sale: venteAuDemarrage(),
   view: 'home',               // home | sale : on arrive toujours sur le menu
   ui: { category: null, search: '', clientSearch: '', cartOpen: false, menuOpen: false, modal: null, busy: false, loginError: '' },
   netFail: false,
@@ -26,11 +26,24 @@ const S = {
   installPrompt: null,
 };
 
-function nouvelleVente(base) {
-  const auj = new Date();
+// Le vendredi, on est à Thuillies ; les autres jours, à Thuin.
+function lieuParDefaut(iso) {
+  const [y, m, d] = String(iso).split('-').map(Number);
+  return new Date(y, m - 1, d).getDay() === 5 ? 'Thuillies' : 'Thuin';
+}
+
+// Reprend la vente commencée seulement si le panier contient quelque chose ;
+// sinon, nouvelle vente à la date du jour.
+function venteAuDemarrage() {
+  const v = lire(K.draft);
+  return v && v.items && Object.keys(v.items).length ? v : nouvelleVente();
+}
+
+function nouvelleVente() {
+  const date = aujourdhui();
   return {
-    date: aujourdhui(),
-    location: (base && base.location) || (auj.getDay() === 5 ? 'Thuillies' : 'Thuin'),
+    date: date,
+    location: lieuParDefaut(date),
     clientId: null,
     items: {},
     payment: null,
@@ -215,7 +228,9 @@ async function validerVente() {
 }
 
 function finVente(vente, message, type) {
-  S.sale = nouvelleVente(S.sale); S.sale.date = vente.date; S.sale.location = vente.location;
+  // Vente suivante : date du jour ; on garde le lieu choisi si la vente était déjà datée d'aujourd'hui
+  S.sale = nouvelleVente();
+  if (vente.date === S.sale.date) S.sale.location = vente.location;
   sauverVente();
   S.ui.busy = false; S.ui.cartOpen = false; S.ui.clientSearch = ''; S.ui.search = '';
   notifier(message, type);
@@ -563,7 +578,7 @@ document.addEventListener('click', e => {
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
     case 'home': S.view = 'home'; S.ui.menuOpen = false; S.ui.cartOpen = false; window.scrollTo(0, 0); break;
-    case 'newsale': S.view = 'sale'; window.scrollTo(0, 0); break;
+    case 'newsale': if (!Object.keys(S.sale.items).length) { S.sale = nouvelleVente(); sauverVente(); } S.view = 'sale'; window.scrollTo(0, 0); break;
     case 'tocatalog': S.sale.step = 'catalog'; sauverVente(); window.scrollTo(0, 0); break;
     case 'todetails': S.sale.step = 'details'; sauverVente(); break;
     case 'cat': S.ui.category = v; S.ui.search = ''; break;
@@ -593,7 +608,7 @@ document.addEventListener('input', e => {
 });
 
 document.addEventListener('change', e => {
-  if (e.target.dataset.change === 'date' && e.target.value) { S.sale.date = e.target.value; sauverVente(); render(); }
+  if (e.target.dataset.change === 'date' && e.target.value) { S.sale.date = e.target.value; S.sale.location = lieuParDefaut(e.target.value); sauverVente(); render(); }
 });
 
 document.addEventListener('keydown', e => {
