@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.8.2';
+const VERSION = '0.9.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -1075,6 +1075,54 @@ function vueConfig() {
   </div></div>`;
 }
 
+/* ---------------- Installation de l'application ---------------- */
+
+function estInstallee() {
+  return S.installee || window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+function plateforme() {
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+  if (/Android/.test(ua)) return 'android';
+  return 'pc';
+}
+// Bouton visible tant que l'application n'est pas installée (masquable 30 jours avec « Plus tard »)
+function installProposee() {
+  if (estInstallee()) return false;
+  const plus = Number(lire('bar.installPlusTard') || 0);
+  if (plus && Date.now() - plus < 30 * 86400000) return false;
+  return !!S.installPrompt || plateforme() !== 'pc';
+}
+function vueInstallation(compact) {
+  if (!installProposee()) return '';
+  return `<div class="install ${compact ? 'compact' : ''}">
+    <span class="install-txt"><strong>📲 Installer l'application</strong><span>Une icône « Bar » sur votre ${plateforme() === 'pc' ? 'ordinateur' : 'téléphone'}, ouverture en plein écran, plus rapide.</span></span>
+    <span class="install-btns"><button class="btn primary small" data-act="installer">Installer</button>
+    <button class="link small" data-act="installplustard">Plus tard</button></span></div>`;
+}
+async function installer() {
+  if (S.installPrompt) {
+    const p = S.installPrompt; S.installPrompt = null;
+    try { p.prompt(); const choix = await p.userChoice; if (choix && choix.outcome === 'accepted') S.installee = true; } catch (e) { /* refusé */ }
+    render(); return;
+  }
+  S.ui.modal = { type: 'install' }; render();
+}
+function vueAideInstallation() {
+  const os = plateforme();
+  const etapes = os === 'ios'
+    ? ['Ouvrez cette page dans <strong>Safari</strong> (pas dans une autre application).', 'Touchez le bouton <strong>Partager</strong> (carré avec une flèche vers le haut), en bas ou en haut de l\'écran.',
+       'Faites défiler et choisissez <strong>« Sur l\'écran d\'accueil »</strong>.', 'Touchez <strong>Ajouter</strong> : l\'icône « Bar » apparaît sur l\'écran d\'accueil.']
+    : os === 'android'
+      ? ['Ouvrez cette page dans <strong>Chrome</strong>.', 'Touchez le menu <strong>⋮</strong> en haut à droite.',
+         'Choisissez <strong>« Ajouter à l\'écran d\'accueil »</strong> puis <strong>« Installer »</strong>.', 'L\'icône « Bar » apparaît sur l\'écran d\'accueil.']
+      : ['Ouvrez cette page dans <strong>Chrome</strong> ou <strong>Edge</strong>.', 'Cliquez sur l\'icône d\'installation à droite de la barre d\'adresse (écran avec une flèche), ou menu <strong>⋮</strong> → <strong>« Installer… »</strong>.'];
+  return `<h2>Installer l'application</h2>
+    <ol class="etapes">${etapes.map(e => '<li>' + e + '</li>').join('')}</ol>
+    <p class="small muted">Ensuite, ouvrez toujours le bar depuis cette icône. Vous restez connecté.</p>
+    <div class="row end"><button class="btn primary" data-act="closemodal">Compris</button></div>`;
+}
+
 function vueConnexion() {
   return `<div class="center-screen login">
     <div class="card narrow">
@@ -1087,6 +1135,7 @@ function vueConnexion() {
       ${S.ui.loginError ? `<p class="note error">${esc(S.ui.loginError)}</p>` : ''}
       <p class="small muted">Connexion avec votre compte Google. Vous resterez connecté ${30} jours sur cet appareil.</p>
     </div>
+    ${vueInstallation(true)}
   </div>`;
 }
 
@@ -1165,6 +1214,7 @@ function vueAccueil() {
       <h1>Bar du Badminton Club</h1>
       <p>${esc(u.name || '')} · ${esc(u.email || '')} <span class="tag light">${esc(ROLES[u.role] || u.role || '')}</span></p>
     </div></div>
+    ${vueInstallation()}
     <div class="tiles">
       ${tuile('newsale', '＋', enCours ? 'Reprendre la vente' : 'Nouvelle vente', enCours ? 'Une vente commencée n\'est pas encore validée' : 'Lancer une nouvelle commande au bar', 'main')}
       ${peutVoirHistorique() ? tuile('historique', '↺', peutModifierVentes() ? 'Modifier / Consulter' : 'Consulter les ventes', peutModifierVentes() ? 'Rechercher, modifier ou annuler une vente passée' : 'Rechercher et consulter les ventes passées', '') : ''}
@@ -1321,6 +1371,8 @@ function vueModal() {
       <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal" ${S.ui.busy ? 'disabled' : ''}>Retour</button>
       <button class="btn primary" data-act="seasongo" ${S.ui.busy || !m.start || m.start > max || (i && i.debut && m.start <= i.debut) ? 'disabled' : ''}>${S.ui.busy ? 'Création en cours…' : 'Créer la saison du ' + (m.start ? dateFr(m.start) : '…')}</button></div>`;
+  } else if (m.type === 'install') {
+    c = vueAideInstallation();
   } else if (m.type === 'qr') {
     c = vueQr();
   } else if (m.type === 'adduser') {
@@ -1390,6 +1442,8 @@ document.addEventListener('click', e => {
     case 'addusergo': ajouterUtilisateur(S.ui.modal); return;
     case 'config': S.view = 'config'; S.conf.resultat = null; window.scrollTo(0, 0); render(); chargerConfig(); return;
     case 'reloadconf': chargerConfig(); return;
+    case 'installer': installer(); return;
+    case 'installplustard': ecrire('bar.installPlusTard', Date.now()); break;
     case 'rechargerserveur': S.erreurServeur = null; render(); charger(); return;
     case 'payenv': S.conf.env = v; break;
     case 'paysave': actionPaiement('setPaymentKey', { key: S.conf.key, env: S.conf.env }, 'Configuration Bancontact enregistrée'); return;
@@ -1504,7 +1558,8 @@ document.addEventListener('keydown', e => {
 
 window.addEventListener('online', () => { S.netFail = false; render(); envoyerFile(); charger(true); });
 window.addEventListener('offline', () => render());
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installPrompt = e; });
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installPrompt = e; render(); });
+window.addEventListener('appinstalled', () => { S.installPrompt = null; S.installee = true; notifier('Application installée : retrouvez l\'icône « Bar » sur l\'écran d\'accueil', 'ok'); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && S.session && S.screen === 'main') { envoyerFile(); charger(true); }
 });

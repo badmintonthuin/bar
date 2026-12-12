@@ -302,3 +302,13 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 
 /* Clé API masquée sans champ « mot de passe » (évite la proposition d'enregistrement du navigateur) */
 .masque { -webkit-text-security: disc; text-security: disc; font-family: monospace; }
+
+/* Installation de l'application */
+.install { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
+  background: var(--vert-clair); border: 1px solid var(--bord); border-radius: var(--rayon); padding: .8rem 1rem; margin: 0 0 1rem; }
+.install-txt { display: flex; flex-direction: column; gap: .15rem; min-width: 0; flex: 1 1 15rem; }
+.install-txt span { color: var(--gris); font-size: .88rem; }
+.install-btns { display: flex; align-items: center; gap: .6rem; }
+.install.compact { max-width: 26rem; width: 100%; margin: 1rem auto 0; }
+.etapes { padding-left: 1.3rem; line-height: 1.55; }
+.etapes li { margin-bottom: .5rem; }
