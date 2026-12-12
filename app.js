@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -479,7 +479,7 @@ function ventesFiltrees() {
 function tagPaiement(v) {
   if (v.cancelled) return '<span class="tag grey">Annulée</span>';
   if (sansAccent(v.payment) === 'impaye') return '<span class="tag amber">impayé</span>';
-  return `<span class="tag">${esc(v.payment)}</span>`;
+  return `<span class="tag">${esc(v.payment)}</span>` + (v.bancontact ? ' <span class="tag green" title="Paiement vérifié auprès de Bancontact">✓ Bancontact</span>' : '');
 }
 
 function vueHistorique() {
@@ -530,7 +530,7 @@ function commencerModif(id) {
   v.lines.forEach(l => { items[l.product_id] = (items[l.product_id] || 0) + l.quantity; prixOrig[l.product_id] = l.unit_price; });
   const c = S.data.clients.find(x => x.id === v.clientId);
   S.edit = { saleId: v.id, version: v.version, backup: S.sale, prix: prixOrig, externeOrig: estExterne(c || { id: v.clientId, name: v.clientName }),
-    label: dateFr(v.date) + ' · ' + v.clientName + ' · ' + euro(v.total) };
+    label: dateFr(v.date) + ' · ' + v.clientName + ' · ' + euro(v.total), bancontact: !!v.bancontact, totalOrig: v.total };
   S.sale = { date: v.date, location: v.location, clientId: v.clientId, items: items, payment: v.payment, step: 'catalog' };
   S.view = 'sale'; S.ui.cartOpen = false; window.scrollTo(0, 0);
 }
@@ -1236,7 +1236,8 @@ function vuePrincipale() {
   if (S.view === 'historique') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueHistorique()}</div></main>`;
   if (S.view === 'stock') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="stockpage">${vueStock()}</div></main>`;
   if (S.view === 'ardoises') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueArdoises()}</div></main>`;
-  const corps = (S.edit ? `<div class="editbar"><span>✏️ <strong>Modification de la vente</strong> ${esc(S.edit.label)}</span>
+  const corps = (S.edit ? `<div class="editbar"><span>✏️ <strong>Modification de la vente</strong> ${esc(S.edit.label)}${S.edit.bancontact
+        ? '<br><span class="small">🔒 Payée par QR Bancontact : le total doit rester ' + euro(S.edit.totalOrig) + ' et le paiement « ' + esc(S.sale.payment) + ' ».</span>' : ''}</span>
       <button class="btn small" data-act="editquit">Abandonner</button></div>` : '') + (S.sale.step === 'details' ? vueDetails() : vueCatalogue());
   return `${vueEntete()}${vueBandeaux()}
     <main class="layout ${S.sale.step === 'catalog' ? 'with-cart' : ''}">
@@ -1391,6 +1392,7 @@ function vueModal() {
     c = `<h2>Annuler cette vente ?</h2>
       <p>${v ? esc(dateFr(v.date) + ' · ' + v.location + ' · ' + v.clientName) + ' · <strong>' + euro(v.total) + '</strong>' : ''}</p>
       <p class="small muted">La vente reste visible dans l'historique avec la mention « Annulée », son montant passe à 0 dans vos rapports et le stock est remis.</p>
+      ${v && v.bancontact ? '<p class="note warn">Cette vente a été payée par QR Bancontact : l\'annulation ne rembourse pas le client. Le remboursement se fait depuis votre espace Bancontact Pro.</p>' : ''}
       <label class="field"><span>Motif <em>(facultatif)</em></span><input id="f-reason" value="${esc(m.reason || '')}" data-input="modalReason" maxlength="150" autocomplete="off" placeholder="ex. erreur de client, vente encodée deux fois"></label>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal">Retour</button>
       <button class="btn danger" data-act="confirmcancel" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Annulation…' : 'Annuler la vente'}</button></div>`;

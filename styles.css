@@ -87,6 +87,7 @@ code { background: var(--vert-clair); padding: .1em .35em; border-radius: 5px; }
 .content { min-width: 0; }
 .tag { display: inline-block; font-size: .72rem; font-weight: 700; padding: .12rem .5rem; border-radius: 999px; background: var(--vert-clair); color: var(--vert); margin-left: .45rem; vertical-align: middle; }
 .tag.amber { background: var(--ambre-clair); color: var(--ambre); }
+.tag.green { background: var(--vert-clair); color: var(--vert-2); }
 
 /* Étape 1 : infos de la vente */
 .details { max-width: 760px; margin: 0 auto; }
