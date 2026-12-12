@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -149,12 +149,14 @@ async function charger(silencieux) {
   try {
     const d = await api('bootstrap');
     if (d.pending) { S.screen = 'pending'; render(); return; }
-    S.data = d; S.envoyees = []; ecrire(K.cache, S.data);
+    S.data = d; S.envoyees = []; ecrire(K.cache, S.data); S.erreurServeur = null;
     if (S.screen !== 'main') S.screen = 'main';
     if (!S.ui.category || S.data.categories.indexOf(S.ui.category) < 0) S.ui.category = S.data.categories[0] || null;
     render();
   } catch (e) {
     if (erreurSession(e)) return;
+    // Le serveur a répondu mais refuse : on le dit clairement (jamais d'échec silencieux)
+    S.erreurServeur = e.code === 'NETWORK' ? null : { code: e.code, message: e.message };
     if (S.data) { S.screen = 'main'; render(); } // on continue avec le dernier chargement
     else if (!silencieux) { S.screen = 'main'; render(); }
   }
@@ -231,12 +233,13 @@ async function validerVente(opts) {
     finVente(vente, (vente.bancontact_payment_id ? '✓ Paiement Bancontact reçu · ' : 'Vente enregistrée · ') + euro(vente.total), 'ok');
     setTimeout(() => charger(true), 1500);
   } catch (e) {
-    if (e.code === 'NETWORK' || e.code === 'BUSY' || ['AUTH_REQUIRED', 'AUTH_EXPIRED', 'AUTH_INVALID'].indexOf(e.code) >= 0) {
+    if (e.code === 'NETWORK' || e.code === 'BUSY' || e.code === 'SCRIPT_AUTH' || ['AUTH_REQUIRED', 'AUTH_EXPIRED', 'AUTH_INVALID'].indexOf(e.code) >= 0) {
       // Filet de sécurité : la vente est gardée sur l'appareil et renvoyée automatiquement.
       vente.offline = e.code === 'NETWORK';
       S.queue.push(vente); ecrire(K.queue, S.queue); ajouterArdoiseLocale(vente);
-      finVente(vente, e.code === 'NETWORK' || e.code === 'BUSY'
-        ? 'Pas de réseau : vente gardée sur l\'appareil, envoi automatique dès que possible'
+      if (e.code === 'SCRIPT_AUTH') S.erreurServeur = { code: e.code, message: e.message };
+      finVente(vente, e.code === 'NETWORK' || e.code === 'BUSY' || e.code === 'SCRIPT_AUTH'
+        ? (e.code === 'SCRIPT_AUTH' ? 'Serveur à réautoriser : vente gardée sur l\'appareil, envoi automatique dès que c\'est réglé' : 'Pas de réseau : vente gardée sur l\'appareil, envoi automatique dès que possible')
         : 'Session expirée : vente gardée sur l\'appareil, reconnectez-vous pour l\'envoyer', 'warn');
       erreurSession(e);
     } else {
@@ -977,7 +980,7 @@ async function envoyerFile() {
         await api('createSale', { sale: v });
         S.envoyees.push(S.queue.shift()); ecrire(K.queue, S.queue);
       } catch (e) {
-        if (e.code === 'NETWORK' || e.code === 'BUSY') break;
+        if (e.code === 'NETWORK' || e.code === 'BUSY' || e.code === 'SCRIPT_AUTH') break;
         if (erreurSession(e)) break;
         // Refus définitif (ex. client supprimé) : mise de côté, visible à l'écran
         S.failed.push(Object.assign({}, v, { error: e.message })); ecrire(K.failed, S.failed);
@@ -1130,6 +1133,12 @@ function vueEntete() {
 
 function vueBandeaux() {
   let h = '';
+  if (S.erreurServeur) {
+    const admin = S.erreurServeur.code === 'SCRIPT_AUTH';
+    h += `<div class="banner error"><span>⚠️ <strong>${admin ? 'Le serveur doit être réautorisé' : 'Le serveur refuse le chargement'}</strong> · ${esc(S.erreurServeur.message || S.erreurServeur.code)}
+      ${admin ? '<br>Les ventes restent possibles : elles sont gardées sur l\'appareil et seront envoyées dès que le problème sera réglé.' : ''}</span>
+      <button class="btn small" data-act="rechargerserveur">Réessayer</button></div>`;
+  }
   if (S.queue.length) {
     h += `<div class="banner warn"><span>⏳ <strong>${S.queue.length} vente${S.queue.length > 1 ? 's' : ''} en attente d'envoi</strong> · gardée${S.queue.length > 1 ? 's' : ''} sur cet appareil</span>
       <button class="btn small" data-act="flush" ${envoiEnCours ? 'disabled' : ''}>${envoiEnCours ? 'Envoi…' : 'Envoyer maintenant'}</button></div>`;
@@ -1381,6 +1390,7 @@ document.addEventListener('click', e => {
     case 'addusergo': ajouterUtilisateur(S.ui.modal); return;
     case 'config': S.view = 'config'; S.conf.resultat = null; window.scrollTo(0, 0); render(); chargerConfig(); return;
     case 'reloadconf': chargerConfig(); return;
+    case 'rechargerserveur': S.erreurServeur = null; render(); charger(); return;
     case 'payenv': S.conf.env = v; break;
     case 'paysave': actionPaiement('setPaymentKey', { key: S.conf.key, env: S.conf.env }, 'Configuration Bancontact enregistrée'); return;
     case 'paytest': actionPaiement('testPaymentKey', {}, 'Clé valide'); return;
