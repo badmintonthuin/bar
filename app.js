@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -28,7 +28,8 @@ const S = {
   hist: { list: null, loading: false, error: '', search: '', loc: 'Tous', periode: '7', shown: 40, open: null },
   edit: null,
   acc: { tab: 'users', users: null, settings: null, loading: false, error: '', search: '' },
-  conf: { info: null, loading: false, error: '', resultat: null },                 // vente en cours de modification (depuis l'historique)
+  conf: { info: null, loading: false, error: '', resultat: null, pay: null, key: '', env: null },
+  qr: null,                   // paiement QR Bancontact en cours                 // vente en cours de modification (depuis l'historique)
   st: { tab: 'etat', inactifs: false, search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
   ard: { search: '', loc: 'Tous', open: null, selected: {}, payment: null, loading: false, error: '' },
 };
@@ -207,22 +208,27 @@ function deconnecter(force) {
 
 /* ---------------- Ventes ---------------- */
 
-async function validerVente() {
+function estPaiementQr(m) { return sansAccent(m).indexOf('qr') >= 0; }
+// QR dynamique : activé, en ligne, nouvelle vente (pas une modification)
+function qrDynamiqueDispo() { return !!(S.data && S.data.qrDynamique) && !S.edit && enLigne() && estPaiementQr(S.sale.payment); }
+
+async function validerVente(opts) {
   if (S.edit) return enregistrerModif();
   const c = client();
   const lignes = lignesPanier();
   if (!c || !lignes.length || !S.sale.payment || S.ui.busy) return;
-  const vente = {
+  const vente = (opts && opts.vente) || {
     id: idVente(), date: S.sale.date, location: S.sale.location, client_id: c.id,
     payment_method: S.sale.payment, lines: lignes.map(l => ({ product_id: l.p.id, quantity: l.q })),
     total: totalPanier(), client_name: c.name,
   };
+  if (!(opts && (opts.vente || opts.sansQr)) && qrDynamiqueDispo()) return lancerQr(vente);
   S.ui.busy = true; render();
   try {
     await api('createSale', { sale: vente });
     S.envoyees.push(vente);
     ajouterArdoiseLocale(vente);
-    finVente(vente, 'Vente enregistrée · ' + euro(vente.total), 'ok');
+    finVente(vente, (vente.bancontact_payment_id ? '✓ Paiement Bancontact reçu · ' : 'Vente enregistrée · ') + euro(vente.total), 'ok');
     setTimeout(() => charger(true), 1500);
   } catch (e) {
     if (e.code === 'NETWORK' || e.code === 'BUSY' || ['AUTH_REQUIRED', 'AUTH_EXPIRED', 'AUTH_INVALID'].indexOf(e.code) >= 0) {
@@ -238,6 +244,92 @@ async function validerVente() {
       if (!erreurSession(e)) notifier(e.message, 'error');
     }
   }
+}
+
+/* ---------------- QR code Bancontact ---------------- */
+
+let minuterieQr = null, sondageQr = null;
+const TEXTES_QR = {
+  PENDING: 'En attente du scan…', IDENTIFIED: 'QR scanné : le client confirme le paiement…', AUTHORIZED: 'Paiement autorisé, finalisation…',
+  SUCCEEDED: 'Paiement reçu ✓', PENDING_MERCHANT_ACKNOWLEDGEMENT: 'Paiement reçu ✓',
+  AUTHORIZATION_FAILED: 'Paiement refusé par la banque du client.', FAILED: 'Le paiement a échoué.',
+  CANCELLED: 'Paiement annulé.', EXPIRED: 'QR expiré (2 minutes).',
+};
+const QR_FINAL_KO = ['AUTHORIZATION_FAILED', 'FAILED', 'CANCELLED', 'EXPIRED', 'VOIDED'];
+
+function arreterQr() { clearInterval(minuterieQr); clearInterval(sondageQr); minuterieQr = sondageQr = null; }
+
+async function lancerQr(vente) {
+  arreterQr();
+  S.qr = { vente: vente, status: 'CREATING', error: '' };
+  S.ui.modal = { type: 'qr' }; render();
+  try {
+    const d = await api('qrCreate', { sale: vente });
+    Object.assign(S.qr, { paymentId: d.paymentId, img: d.qr, total: d.total, status: d.status || 'PENDING',
+      fin: d.expiresAt ? Date.parse(d.expiresAt) : Date.now() + 120000 });
+    vente.total = d.total; // montant calculé par le serveur
+    minuterieQr = setInterval(() => { if (S.ui.modal && S.ui.modal.type === 'qr') render(); }, 1000);
+    sondageQr = setInterval(sonderQr, 2500);
+  } catch (e) {
+    if (erreurSession(e)) { S.qr = null; return; }
+    S.qr.status = 'ERROR'; S.qr.error = e.code === 'NETWORK' ? 'Pas de réseau : impossible de créer le QR.' : e.message;
+  }
+  render();
+}
+
+async function sonderQr() {
+  const q = S.qr;
+  if (!q || !q.paymentId || q.enCours) return;
+  q.enCours = true;
+  try {
+    const d = await api('qrStatus', { paymentId: q.paymentId });
+    if (S.qr !== q) return;
+    q.status = d.status; q.reseau = '';
+    if (d.status === 'SUCCEEDED' || d.status === 'PENDING_MERCHANT_ACKNOWLEDGEMENT') {
+      arreterQr();
+      q.vente.bancontact_payment_id = q.paymentId;
+      S.ui.modal = null; S.qr = null;
+      await validerVente({ vente: q.vente });
+      return;
+    }
+    if (QR_FINAL_KO.indexOf(d.status) >= 0 || (d.status === 'PENDING' && Date.now() > q.fin + 5000)) {
+      if (d.status === 'PENDING') q.status = 'EXPIRED';
+      arreterQr();
+    }
+  } catch (e) {
+    if (S.qr === q) q.reseau = e.code === 'NETWORK' ? 'Connexion perdue, nouvel essai…' : e.message;
+  } finally {
+    q.enCours = false;
+    if (S.qr === q) render();
+  }
+}
+
+function fermerQr(annuler) {
+  const q = S.qr;
+  arreterQr();
+  if (annuler && q && q.paymentId && ['PENDING', 'IDENTIFIED'].indexOf(q.status) >= 0) api('qrCancel', { paymentId: q.paymentId }).catch(() => {});
+  S.qr = null; S.ui.modal = null;
+}
+
+function vueQr() {
+  const q = S.qr;
+  if (!q) return '';
+  const reste = q.fin ? Math.max(0, Math.round((q.fin - Date.now()) / 1000)) : 0;
+  const fini = QR_FINAL_KO.indexOf(q.status) >= 0 || q.status === 'ERROR';
+  return `<h2>Paiement Bancontact</h2>
+    <div class="qrbox">
+      <div class="qrmontant">${euro(q.total != null ? q.total : q.vente.total)}</div>
+      ${q.status === 'CREATING' ? '<div class="spinner"></div><p class="muted">Création du QR code…</p>'
+        : q.img && !fini ? `<img class="qrimg" src="${esc(q.img)}" alt="QR code Bancontact" width="260" height="260">
+          <p class="qrstatus ${q.status === 'IDENTIFIED' || q.status === 'AUTHORIZED' ? 'go' : ''}">${esc(TEXTES_QR[q.status] || q.status)}</p>
+          <p class="small muted">Valable encore ${Math.floor(reste / 60)}:${String(reste % 60).padStart(2, '0')}${q.reseau ? ' · ' + esc(q.reseau) : ''}</p>`
+        : `<p class="note ${q.status === 'ERROR' ? 'error' : 'warn'}">${esc(q.error || TEXTES_QR[q.status] || q.status)}</p>`}
+    </div>
+    <div class="row end gap wrap">
+      ${fini ? '<button class="btn primary" data-act="qrretry">Nouveau QR</button>' : ''}
+      <button class="btn ghost" data-act="qrclose">${fini ? 'Retour au panier' : 'Annuler'}</button>
+    </div>
+    <button class="link small" data-act="qrmanual">Le client a payé autrement (QR du comptoir…) : enregistrer sans vérification</button>`;
 }
 
 function ajouterArdoiseLocale(v) {
@@ -486,7 +578,10 @@ async function annulerVente(id, motif) {
 
 async function chargerConfig() {
   S.conf.loading = true; S.conf.error = ''; render();
-  try { S.conf.info = await api('seasonInfo'); }
+  try {
+    S.conf.info = await api('seasonInfo');
+    if (S.user && S.user.role === 'master') { S.conf.pay = await api('paymentConfig'); if (!S.conf.env) S.conf.env = S.conf.pay.env; }
+  }
   catch (e) { if (erreurSession(e)) return; S.conf.error = e.code === 'NETWORK' ? 'La configuration demande une connexion Internet.' : e.message; }
   S.conf.loading = false; render();
 }
@@ -526,6 +621,7 @@ function vueConfiguration() {
         <p class="small muted">À utiliser si le passage automatique est désactivé ou si la date est dépassée. Les ventes encodées entre-temps dans l'ancien fichier sont déplacées.</p>`
         : '<p class="small muted">La création d\'une nouvelle saison est réservée au master.</p>'}
     </div>
+    ${master && S.conf.pay ? vuePaiementConf() : ''}
     <div class="card conf">
       <h3>Taille du fichier</h3>
       <div class="jauge"><span style="width:${Math.min(pct, 100)}%" class="${i.capacity.warn ? 'warn' : ''}"></span></div>
@@ -537,6 +633,42 @@ function vueConfiguration() {
       ${master ? `<h3>Sécurité</h3><p class="small">Téléphone perdu ou bénévole qui part : déconnectez tous les appareils. Chacun devra se reconnecter avec Google.</p>
         <button class="btn danger" data-act="logoutallask">Déconnecter tous les appareils…</button>` : ''}
     </div>`;
+}
+
+function vuePaiementConf() {
+  const p = S.conf.pay;
+  return `<div class="card conf">
+    <h3>Paiement par QR Bancontact</h3>
+    <dl><dt>Clé API</dt><dd>${p.configured ? 'enregistrée (se termine par ' + esc(p.keyEnd) + ')' : 'aucune'}</dd>
+      <dt>Environnement</dt><dd>${p.env === 'test' ? 'test (pré-production)' : 'production'}</dd>
+      <dt>QR dynamique</dt><dd>${p.enabled ? '✅ activé : « QR code » affiche le QR avec le montant' : 'désactivé'}</dd></dl>
+    <label class="field"><span>${p.configured ? 'Remplacer la clé API' : 'Clé API Bancontact Pro'}</span>
+      <input id="f-paykey" type="password" autocomplete="off" value="${esc(S.conf.key)}" data-input="paykey" placeholder="Collez la clé reçue de Bancontact"></label>
+    <div class="field"><span>Environnement de la clé</span><div class="seg">
+      <button class="${S.conf.env !== 'test' ? 'on' : ''}" data-act="payenv" data-v="production">Production</button>
+      <button class="${S.conf.env === 'test' ? 'on' : ''}" data-act="payenv" data-v="test">Test</button></div></div>
+    <div class="row gap wrap">
+      <button class="btn primary" data-act="paysave" ${S.ui.busy ? 'disabled' : ''}>Enregistrer</button>
+      <button class="btn" data-act="paytest" ${S.ui.busy || !p.configured ? 'disabled' : ''}>Tester la clé</button>
+      <button class="btn ${p.enabled ? 'danger' : ''}" data-act="paytoggle" ${S.ui.busy || !p.configured ? 'disabled' : ''}>${p.enabled ? 'Désactiver le QR dynamique' : 'Activer le QR dynamique'}</button>
+    </div>
+    <p class="small muted">La clé est gardée par le serveur ; elle n'est jamais affichée ni stockée dans le Sheet. Le test crée une demande de 0,01 € annulée aussitôt (rien n'est débité).</p>
+  </div>`;
+}
+
+async function actionPaiement(action, corps, message) {
+  if (S.ui.busy) return;
+  S.ui.busy = true; render();
+  try {
+    const d = await api(action, corps || {});
+    if (action !== 'testPaymentKey') S.conf.pay = Object.assign(S.conf.pay || {}, d);
+    if (action === 'setPaymentKey') S.conf.key = '';
+    notifier(d.message || message, 'ok');
+    if (action === 'setQrEnabled') charger(true);
+  } catch (e) {
+    if (!erreurSession(e)) notifier(e.code === 'NETWORK' ? 'Pas de réseau.' : e.message, 'error');
+  }
+  S.ui.busy = false; render();
 }
 
 async function creerSaison(debut) {
@@ -1140,7 +1272,7 @@ function vuePanier() {
       <div class="paygrid">${modes.map(m => `<button class="${S.sale.payment === m ? 'on' : ''} ${sansAccent(m) === 'impaye' ? 'unpaid' : ''}" data-act="pay" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div>
     </div>
     <button class="btn primary big full" data-act="validate" ${lignes.length && S.sale.payment && !S.ui.busy && (!S.edit || enLigne()) ? '' : 'disabled'}>
-      ${S.ui.busy ? 'Enregistrement…' : S.edit && !enLigne() ? 'Pas de réseau' : !S.sale.payment ? 'Choisissez le paiement' : S.edit ? 'Enregistrer les modifications' : 'Valider la vente'}</button>
+      ${S.ui.busy ? 'Enregistrement…' : S.edit && !enLigne() ? 'Pas de réseau' : !S.sale.payment ? 'Choisissez le paiement' : S.edit ? 'Enregistrer les modifications' : qrDynamiqueDispo() ? 'Afficher le QR Bancontact' : 'Valider la vente'}</button>
     ${lignes.length ? '<button class="link danger" data-act="askclear">Vider le panier</button>' : ''}
   </div>`;
 }
@@ -1180,6 +1312,8 @@ function vueModal() {
       <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal" ${S.ui.busy ? 'disabled' : ''}>Retour</button>
       <button class="btn primary" data-act="seasongo" ${S.ui.busy || !m.start || m.start > max || (i && i.debut && m.start <= i.debut) ? 'disabled' : ''}>${S.ui.busy ? 'Création en cours…' : 'Créer la saison du ' + (m.start ? dateFr(m.start) : '…')}</button></div>`;
+  } else if (m.type === 'qr') {
+    c = vueQr();
   } else if (m.type === 'adduser') {
     c = `<h2>Ajouter un utilisateur</h2>
       <p class="small muted">La personne se connectera ensuite avec ce compte Google, sans validation supplémentaire.</p>
@@ -1247,6 +1381,10 @@ document.addEventListener('click', e => {
     case 'addusergo': ajouterUtilisateur(S.ui.modal); return;
     case 'config': S.view = 'config'; S.conf.resultat = null; window.scrollTo(0, 0); render(); chargerConfig(); return;
     case 'reloadconf': chargerConfig(); return;
+    case 'payenv': S.conf.env = v; break;
+    case 'paysave': actionPaiement('setPaymentKey', { key: S.conf.key, env: S.conf.env }, 'Configuration Bancontact enregistrée'); return;
+    case 'paytest': actionPaiement('testPaymentKey', {}, 'Clé valide'); return;
+    case 'paytoggle': actionPaiement('setQrEnabled', { enabled: !(S.conf.pay && S.conf.pay.enabled) }, S.conf.pay && S.conf.pay.enabled ? 'QR dynamique désactivé' : 'QR dynamique activé'); return;
     case 'seasonask': { const i = S.conf.info, auj = aujourdhui(); S.ui.modal = { type: 'season', start: i && i.prochaine <= auj ? i.prochaine : auj }; break; }
     case 'seasongo': creerSaison(S.ui.modal.start); return;
     case 'logoutallask': S.ui.modal = { type: 'logoutall' }; break;
@@ -1296,7 +1434,10 @@ document.addEventListener('click', e => {
     case 'showfailed': S.ui.modal = { type: 'failed' }; break;
     case 'clearfailed': S.failed = []; ecrire(K.failed, []); S.ui.modal = null; break;
     case 'closemodal': S.ui.modal = null; break;
-    case 'closemodal-bg': if (e.target === el) S.ui.modal = null; else return; break;
+    case 'closemodal-bg': if (e.target === el && !(S.ui.modal && S.ui.modal.type === 'qr')) S.ui.modal = null; else return; break;
+    case 'qrclose': fermerQr(true); break;
+    case 'qrretry': { const v2 = S.qr && S.qr.vente; fermerQr(true); if (v2) { delete v2.bancontact_payment_id; lancerQr(v2); } return; }
+    case 'qrmanual': fermerQr(true); validerVente({ sansQr: true }); return;
   }
   render();
 });
@@ -1316,6 +1457,7 @@ function surSaisie(e) {
   }
   const k = e.target.dataset.input;
   if (!k) return;
+  if (k === 'paykey') { S.conf.key = e.target.value; return; }
   if (k === 'modalUEmail') { S.ui.modal.email = e.target.value; return; }
   if (k === 'modalUName') { S.ui.modal.name = e.target.value; return; }
   if (k === 'accsearch') { S.acc.search = e.target.value; render(); return; }
@@ -1347,7 +1489,7 @@ document.addEventListener('focusout', e => {
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'f-newclient') creerClient(S.ui.modal.name);
-  if (e.key === 'Escape' && S.ui.modal) { S.ui.modal = null; render(); }
+  if (e.key === 'Escape' && S.ui.modal && S.ui.modal.type !== 'qr') { S.ui.modal = null; render(); }
 });
 
 window.addEventListener('online', () => { S.netFail = false; render(); envoyerFile(); charger(true); });

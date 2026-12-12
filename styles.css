@@ -291,3 +291,11 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 .seg.roles button.on { background: var(--vert); color: #fff; }
 .droits td input { width: 22px; height: 22px; accent-color: var(--vert); }
 .droits td:not(:first-child), .droits th:not(:first-child) { text-align: center !important; width: 6rem; }
+
+/* QR Bancontact */
+.qrbox { text-align: center; padding: .4rem 0 .8rem; }
+.qrmontant { font-size: 2.2rem; font-weight: 800; color: var(--vert); margin-bottom: .6rem; }
+.qrimg { width: 260px; height: 260px; max-width: 70vw; max-height: 70vw; border-radius: 12px; border: 1px solid var(--bord); background: #fff; image-rendering: pixelated; }
+.qrstatus { font-weight: 700; margin: .7rem 0 .2rem; }
+.qrstatus.go { color: var(--vert-2); }
+.modal .link.small { display: block; margin: .8rem auto 0; font-size: .82rem; color: var(--gris); }
