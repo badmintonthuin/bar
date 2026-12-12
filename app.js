@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.8.1';
+const VERSION = '0.8.2';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -646,7 +646,7 @@ function vuePaiementConf() {
       <dt>Environnement</dt><dd>${p.env === 'test' ? 'test (pré-production)' : 'production'}</dd>
       <dt>QR dynamique</dt><dd>${p.enabled ? '✅ activé : « QR code » affiche le QR avec le montant' : 'désactivé'}</dd></dl>
     <label class="field"><span>${p.configured ? 'Remplacer la clé API' : 'Clé API Bancontact Pro'}</span>
-      <input id="f-paykey" type="password" autocomplete="off" value="${esc(S.conf.key)}" data-input="paykey" placeholder="Collez la clé reçue de Bancontact"></label>
+      <input id="f-paykey" type="text" class="masque" name="bc-api-key" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" value="${esc(S.conf.key)}" data-input="paykey" placeholder="Collez la clé reçue de Bancontact"></label>
     <div class="field"><span>Environnement de la clé</span><div class="seg">
       <button class="${S.conf.env !== 'test' ? 'on' : ''}" data-act="payenv" data-v="production">Production</button>
       <button class="${S.conf.env === 'test' ? 'on' : ''}" data-act="payenv" data-v="test">Test</button></div></div>

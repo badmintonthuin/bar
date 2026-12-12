@@ -299,3 +299,6 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 .qrstatus { font-weight: 700; margin: .7rem 0 .2rem; }
 .qrstatus.go { color: var(--vert-2); }
 .modal .link.small { display: block; margin: .8rem auto 0; font-size: .82rem; color: var(--gris); }
+
+/* Clé API masquée sans champ « mot de passe » (évite la proposition d'enregistrement du navigateur) */
+.masque { -webkit-text-security: disc; text-security: disc; font-family: monospace; }
