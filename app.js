@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.10.0';
+const VERSION = '0.10.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -609,7 +609,9 @@ function vueConfiguration() {
       <p>L'application utilise maintenant <a href="${esc(res.url)}" target="_blank" rel="noopener">${esc(res.name)}</a>, à partir du ${dateFr(res.start)}.</p>
       <ul class="small"><li>${res.stockLines} lignes de stock reportées</li><li>${res.ardoises} ardoise(s) impayée(s) reportée(s)</li>
       <li>${res.moved} vente(s) et ${res.movedMovements} mouvement(s) datés à partir du ${dateFr(res.start)} déplacés depuis l'ancien fichier</li>
-      <li>${res.rapports} dates de Rapports mises à jour</li></ul>
+      <li>${res.rapports} dates de Rapports mises à jour</li>
+      ${res.removedProducts !== undefined ? `<li>${res.removedProducts} produit(s) inactif(s) retiré(s) de la liste</li>` : ''}
+      ${res.keptInactive && res.keptInactive.length ? `<li>Inactifs gardés car encore en stock ou sur une ardoise : ${esc(res.keptInactive.join(', '))}</li>` : ''}</ul>
       <p class="small muted">L'ancien fichier reste disponible comme archive.</p></div>` : ''}
     <div class="card conf">
       <h3>Saison en cours</h3>
@@ -1472,6 +1474,7 @@ function vueModal() {
       <ul class="small"><li>Le fichier actuel est copié (produits, clients, utilisateurs, formules, Rapports, réglages).</li>
       <li>Ventes et mouvements sont vidés ; le stock de chaque produit est reporté.</li>
       <li>Les ardoises impayées sont reportées.</li>
+      <li>Les produits inactifs à Thuin et à Thuillies sont retirés (sauf s'il en reste en stock ou sur une ardoise).</li>
       <li>Les ventes et mouvements datés à partir de cette date sont déplacés dans le nouveau fichier.</li>
       <li>L'application utilise ensuite le nouveau fichier ; l'ancien reste comme archive.</li></ul>
       <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
