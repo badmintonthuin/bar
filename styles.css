@@ -20,7 +20,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 h1 { font-size: 1.5rem; margin: .2em 0 .4em; }
 h2 { font-size: 1.15rem; margin: 0 0 .8em; }
@@ -96,7 +96,7 @@ code { background: var(--vert-clair); padding: .1em .35em; border-radius: 5px; }
 .row.gap > .btn { flex-shrink: 0; white-space: nowrap; }
 .field > span { font-weight: 600; font-size: .9rem; }
 .field em { font-style: normal; color: var(--gris); font-weight: 400; }
-input[type=date], input[type=search], .field input { border: 1px solid var(--bord); border-radius: 10px; padding: .65rem .8rem; min-height: 46px; background: #fff; width: 100%; }
+input[type=date], input[type=search], .field input, .field select { border: 1px solid var(--bord); border-radius: 10px; padding: .65rem .8rem; min-height: 46px; background: #fff; width: 100%; }
 input:focus { outline: 2px solid var(--vert-2); outline-offset: 1px; }
 .seg { display: flex; background: var(--fond); border-radius: 12px; padding: 4px; gap: 4px; }
 .seg button { flex: 1; border: none; background: none; border-radius: 9px; min-height: 40px; font-weight: 600; color: var(--gris); }
@@ -313,3 +313,18 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 .install.compact { max-width: 26rem; width: 100%; margin: 1rem auto 0; }
 .etapes { padding-left: 1.3rem; line-height: 1.55; }
 .etapes li { margin-bottom: .5rem; }
+
+/* Produits */
+.prodfiltres { display: flex; flex-direction: column; gap: .7rem; }
+.prodfiltres input[type=search] { width: 100%; }
+.prodliste { padding: .3rem 0; }
+.prodrow { display: grid; grid-template-columns: 1fr auto auto; gap: .8rem; align-items: center; width: 100%; text-align: left;
+  background: none; border: 0; border-bottom: 1px solid var(--bord); padding: .75rem 1rem; cursor: pointer; font: inherit; color: inherit; }
+.prodrow:last-child { border-bottom: 0; }
+.prodrow:hover { background: var(--fond); }
+.prodnom, .prodprix { display: flex; flex-direction: column; min-width: 0; }
+.prodprix { text-align: right; font-weight: 700; }
+.prodsites { display: flex; gap: .3rem; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 560px) { .prodrow { grid-template-columns: 1fr auto; } .prodsites { grid-column: 1 / -1; justify-content: flex-start; } }
+.prodsites .tag.grey { text-decoration: line-through; opacity: .7; }
+.field select:focus { outline: 2px solid var(--vert-2); outline-offset: 1px; }

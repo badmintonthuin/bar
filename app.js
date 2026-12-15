@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -28,6 +28,7 @@ const S = {
   hist: { list: null, loading: false, error: '', search: '', loc: 'Tous', periode: '7', shown: 40, open: null },
   edit: null,
   acc: { tab: 'users', users: null, settings: null, loading: false, error: '', search: '' },
+  prod: { list: null, categories: [], loading: false, error: '', search: '', cat: '', inactifs: false, form: null },
   conf: { info: null, loading: false, error: '', resultat: null, pay: null, key: '', env: null },
   qr: null,                   // paiement QR Bancontact en cours                 // vente en cours de modification (depuis l'historique)
   st: { tab: 'etat', inactifs: false, search: '', cat: null, alertes: false, mode: 'entree', location: null, from: 'Thuin', to: 'Thuillies', date: null, comment: '', items: {} },
@@ -697,6 +698,7 @@ const LIBELLES_DROITS = {
   roles_modification_ventes: 'Modifier ou annuler une vente',
   roles_reglement_ardoises: 'Régler une ardoise',
   roles_gestion_stock: 'Menu Stocks (état, livraisons, sorties, transferts)',
+  roles_gestion_produits: 'Menu Produits (créer, modifier les prix, activer)',
 };
 
 async function chargerAcces() {
@@ -814,6 +816,107 @@ const MODES_STOCK = {
   sortie: { titre: 'Sortie', fait: 'Sortie enregistrée', bouton: 'Enregistrer la sortie', aide: 'ex. casse, périmé, inventaire du 02/11/2026' },
   transfert: { titre: 'Transfert', fait: 'Transfert enregistré', bouton: 'Enregistrer le transfert', aide: 'ex. réassort pour le tournoi' },
 };
+
+function peutGererProduits() { return !!(S.data && S.data.permissions && S.data.permissions.gererProduits); }
+
+/* ---------------- Produits (création, prix, activation) ---------------- */
+
+async function chargerProduits() {
+  S.prod.loading = true; S.prod.error = ''; render();
+  try {
+    const d = await api('productsAdmin');
+    S.prod.list = d.products; S.prod.categories = d.categories;
+  } catch (e) {
+    if (erreurSession(e)) return;
+    S.prod.error = e.code === 'NETWORK' ? 'La gestion des produits demande une connexion Internet.' : e.message;
+  }
+  S.prod.loading = false; render();
+}
+
+function prixTexte(v) { return v === null || v === undefined || v === '' ? '' : String(v).replace('.', ','); }
+
+function ouvrirProduit(id) {
+  const p = id ? S.prod.list.find(x => x.id === id) : null;
+  S.prod.form = p ? { id: p.id, name: p.name, category: p.category, price1: prixTexte(p.price1), price2: prixTexte(p.price2),
+    purchase: prixTexte(p.purchase), activeThuin: p.activeThuin, activeThuillies: p.activeThuillies,
+    minThuin: p.minThuin === null ? '' : String(p.minThuin), minThuillies: p.minThuillies === null ? '' : String(p.minThuillies) }
+    : { id: '', name: '', category: S.prod.cat || S.prod.categories[0] || '', price1: '', price2: '', purchase: '',
+      activeThuin: true, activeThuillies: true, minThuin: '', minThuillies: '' };
+  S.ui.modal = { type: 'produit' }; render();
+  setTimeout(() => { const i = document.getElementById('pf-name'); if (i && !id) i.focus(); }, 0);
+}
+
+function vueProduits() {
+  const titre = `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Produits</h2>
+    <button class="btn primary small" data-act="prodnew" ${S.prod.list ? '' : 'disabled'}>＋ Nouveau produit</button></div>`;
+  if (S.prod.loading && !S.prod.list) return titre + '<div class="spinner"></div>';
+  if (S.prod.error && !S.prod.list) return titre + `<div class="card"><p class="note error">${esc(S.prod.error)}</p><button class="btn primary" data-act="reloadprod">Réessayer</button></div>`;
+  if (!S.prod.list) return titre;
+  const q = sansAccent(S.prod.search);
+  const liste = S.prod.list.filter(p => (!S.prod.cat || p.category === S.prod.cat) && (S.prod.inactifs || p.activeThuin || p.activeThuillies)
+    && (!q || sansAccent(p.name + ' ' + p.id).indexOf(q) >= 0));
+  const nbInactifs = S.prod.list.filter(p => !p.activeThuin && !p.activeThuillies).length;
+  const filtres = `<div class="card prodfiltres">
+    <input id="f-prodsearch" type="search" placeholder="Rechercher un produit" value="${esc(S.prod.search)}" data-input="prodsearch" autocomplete="off">
+    <div class="tabs"><button class="${!S.prod.cat ? 'on' : ''}" data-act="prodcat" data-v="">Toutes</button>
+      ${S.prod.categories.map(c => `<button class="${S.prod.cat === c ? 'on' : ''}" data-act="prodcat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    ${nbInactifs ? `<button class="btn small ghost" data-act="prodinactifs">${S.prod.inactifs ? 'Masquer les inactifs' : 'Afficher les inactifs (' + nbInactifs + ')'}</button>` : ''}</div>`;
+  const lignes = liste.map(p => `<button class="prodrow" data-act="prodedit" data-id="${esc(p.id)}">
+      <span class="prodnom"><strong>${esc(p.name)}</strong><span class="small muted">${esc(p.category)} · ${esc(p.id)}${p.purchase !== null ? ' · achat ' + euro(p.purchase) : ''}</span></span>
+      <span class="prodprix">${euro(p.price1)}<span class="small muted">ext. ${euro(p.price2)}</span></span>
+      <span class="prodsites">${p.activeThuin ? '<span class="tag green">Thuin</span>' : '<span class="tag grey">Thuin</span>'}${p.activeThuillies ? '<span class="tag green">Thuillies</span>' : '<span class="tag grey">Thuillies</span>'}</span>
+    </button>`).join('');
+  return titre + filtres + `<div class="card prodliste">${lignes || '<p class="muted">Aucun produit.</p>'}</div>
+    <p class="small muted">Vert = en vente sur ce site. Les changements sont écrits dans les onglets Products et StockReport et notés dans le Journal. Les ventes passées gardent leur prix d'origine. Les catégories se créent dans le Sheet.</p>`;
+}
+
+function vueFormProduit() {
+  const f = S.prod.form;
+  const bascule = (cle, lib) => `<div class="field"><span>${lib}</span><div class="seg">
+    <button class="${f[cle] ? 'on' : ''}" data-act="pfset" data-k="${cle}" data-v="1">En vente</button>
+    <button class="${!f[cle] ? 'on' : ''}" data-act="pfset" data-k="${cle}" data-v="">Inactif</button></div></div>`;
+  const champ = (cle, lib, extra) => `<label class="field"><span>${lib}</span><input id="pf-${cle}" type="text" ${extra || ''} value="${esc(f[cle])}" data-input="pf-${cle}" autocomplete="off"></label>`;
+  return `<h2>${f.id ? 'Modifier ' + esc(f.id) : 'Nouveau produit'}</h2>
+    ${champ('name', 'Nom', 'maxlength="80" placeholder="ex. Chimay bleue"')}
+    <label class="field"><span>Catégorie</span><select id="pf-category" data-input="pf-category">
+      ${S.prod.categories.map(c => `<option ${c === f.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <div class="grid2">
+      ${champ('price1', 'Prix membre (€)', 'inputmode="decimal" placeholder="ex. 2,50"')}
+      ${champ('price2', 'Prix externe (€)', 'inputmode="decimal" placeholder="ex. 3,00"')}
+    </div>
+    ${champ('purchase', 'Prix d\'achat (€) <em>(facultatif)</em>', 'inputmode="decimal" placeholder="ex. 1,20"')}
+    <div class="grid2">${bascule('activeThuin', 'Thuin')}${bascule('activeThuillies', 'Thuillies')}</div>
+    <div class="grid2">
+      ${champ('minThuin', 'Seuil d\'alerte Thuin <em>(facultatif)</em>', 'inputmode="numeric" placeholder="0"')}
+      ${champ('minThuillies', 'Seuil d\'alerte Thuillies <em>(facultatif)</em>', 'inputmode="numeric" placeholder="0"')}
+    </div>
+    ${f.id ? '<p class="small muted">Un changement de prix vaut pour les ventes à venir ; les ventes passées gardent leur prix.</p>' : ''}
+    <div class="row end gap"><button class="btn ghost" data-act="closemodal">Annuler</button>
+      <button class="btn primary" data-act="pfsave" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Enregistrement…' : f.id ? 'Enregistrer' : 'Créer le produit'}</button></div>`;
+}
+
+async function enregistrerProduit() {
+  const f = S.prod.form;
+  if (!f || S.ui.busy) return;
+  const num = v => String(v || '').trim().replace(',', '.');
+  if (f.name.trim().length < 2) return notifier('Indiquez le nom du produit', 'error');
+  if (num(f.price1) === '' || isNaN(Number(num(f.price1))) || num(f.price2) === '' || isNaN(Number(num(f.price2)))) return notifier('Indiquez le prix membre et le prix externe', 'error');
+  if (num(f.purchase) !== '' && isNaN(Number(num(f.purchase)))) return notifier('Prix d\'achat non valide', 'error');
+  for (const k of ['minThuin', 'minThuillies']) if (String(f[k]).trim() !== '' && !/^\d+$/.test(String(f[k]).trim())) return notifier('Seuil d\'alerte : nombre entier', 'error');
+  S.ui.busy = true; render();
+  try {
+    const d = await api('saveProduct', { product: { id: f.id || undefined, name: f.name, category: f.category, price1: num(f.price1), price2: num(f.price2),
+      purchase: num(f.purchase), activeThuin: !!f.activeThuin, activeThuillies: !!f.activeThuillies,
+      minThuin: String(f.minThuin).trim(), minThuillies: String(f.minThuillies).trim() } });
+    S.ui.modal = null; S.prod.form = null; S.ui.busy = false;
+    notifier(d.created ? 'Produit créé (' + d.id + ') : il est disponible à la vente' : 'Produit mis à jour', 'ok');
+    chargerProduits(); charger(true); // catalogue des ventes rafraîchi
+  } catch (e) {
+    S.ui.busy = false;
+    if (!erreurSession(e)) notifier(e.code === 'NETWORK' ? 'Pas de réseau.' : e.message, 'error');
+    render();
+  }
+}
 
 function peutGererStock() { return !!(S.data && S.data.permissions && S.data.permissions.gererStock); }
 function peutVoirStock() { return peutGererStock(); } // accès réglé dans l'onglet Réglages du Sheet
@@ -1223,6 +1326,7 @@ function vueAccueil() {
     ${admin || peutVoirStock() ? `<h3 class="section">Espace administration</h3>
     <div class="tiles admin">
       ${peutVoirStock() ? tuile('stock', '◫', 'Stocks & inventaires', (() => { const n = nbAlertes(); return n ? n + ' produit' + (n > 1 ? 's' : '') + ' sous le seuil · livraisons, sorties, transferts' : 'Livraisons, sorties, transferts et état des stocks'; })(), 'wide') : ''}
+      ${peutGererProduits() ? tuile('produits', '🏷', 'Produits', 'Créer un produit, modifier les prix, activer ou désactiver', 'wide') : ''}
       ${S.user && S.user.role === 'master' ? tuile('acces', '👥', 'Utilisateurs et accès', 'Valider les nouveaux comptes, rôles, blocages, droits par rôle', 'wide') : ''}
       ${admin ? tuile('config', '⚙', 'Configuration', 'Saison en cours, nouvelle saison, taille du fichier, sécurité', 'wide') : ''}
     </div>` : ''}
@@ -1231,6 +1335,7 @@ function vueAccueil() {
 
 function vuePrincipale() {
   if (S.view === 'home') return `${vueEntete()}${vueBandeaux()}<main class="layout">${vueAccueil()}</main>`;
+  if (S.view === 'produits') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueProduits()}</div></main>`;
   if (S.view === 'acces') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueAcces()}</div></main>`;
   if (S.view === 'config') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueConfiguration()}</div></main>`;
   if (S.view === 'historique') return `${vueEntete()}${vueBandeaux()}<main class="layout"><div class="ardpage">${vueHistorique()}</div></main>`;
@@ -1372,6 +1477,8 @@ function vueModal() {
       <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal" ${S.ui.busy ? 'disabled' : ''}>Retour</button>
       <button class="btn primary" data-act="seasongo" ${S.ui.busy || !m.start || m.start > max || (i && i.debut && m.start <= i.debut) ? 'disabled' : ''}>${S.ui.busy ? 'Création en cours…' : 'Créer la saison du ' + (m.start ? dateFr(m.start) : '…')}</button></div>`;
+  } else if (m.type === 'produit') {
+    c = vueFormProduit();
   } else if (m.type === 'install') {
     c = vueAideInstallation();
   } else if (m.type === 'qr') {
@@ -1432,6 +1539,14 @@ document.addEventListener('click', e => {
     case 'clearclient': S.sale.clientId = null; sauverVente(); break;
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
+    case 'produits': S.view = 'produits'; window.scrollTo(0, 0); render(); chargerProduits(); return;
+    case 'reloadprod': chargerProduits(); return;
+    case 'prodnew': ouvrirProduit(null); return;
+    case 'prodedit': ouvrirProduit(id); return;
+    case 'prodcat': S.prod.cat = v; break;
+    case 'prodinactifs': S.prod.inactifs = !S.prod.inactifs; break;
+    case 'pfset': if (S.prod.form) S.prod.form[el.dataset.k] = !!v; break;
+    case 'pfsave': enregistrerProduit(); return;
     case 'acces': S.view = 'acces'; window.scrollTo(0, 0); render(); chargerAcces(); return;
     case 'reloadacc': chargerAcces(); return;
     case 'acctab': S.acc.tab = v; break;
@@ -1524,6 +1639,8 @@ function surSaisie(e) {
   const k = e.target.dataset.input;
   if (!k) return;
   if (k === 'paykey') { S.conf.key = e.target.value; return; }
+  if (k && k.indexOf('pf-') === 0) { if (S.prod.form) S.prod.form[k.slice(3)] = e.target.value; return; }
+  if (k === 'prodsearch') { S.prod.search = e.target.value; render(); return; }
   if (k === 'modalUEmail') { S.ui.modal.email = e.target.value; return; }
   if (k === 'modalUName') { S.ui.modal.name = e.target.value; return; }
   if (k === 'accsearch') { S.acc.search = e.target.value; render(); return; }
