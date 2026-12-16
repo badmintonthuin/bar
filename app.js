@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -291,8 +291,9 @@ async function sonderQr() {
     q.status = d.status; q.reseau = '';
     if (d.status === 'SUCCEEDED' || d.status === 'PENDING_MERCHANT_ACKNOWLEDGEMENT') {
       arreterQr();
-      q.vente.bancontact_payment_id = q.paymentId;
       S.ui.modal = null; S.qr = null;
+      if (q.kind === 'ardoise') { await reglerArdoises({ sel: q.sel, bancontact: { paymentId: q.paymentId, reference: q.reference } }); return; }
+      q.vente.bancontact_payment_id = q.paymentId;
       await validerVente({ vente: q.vente });
       return;
     }
@@ -322,6 +323,7 @@ function vueQr() {
   const fini = QR_FINAL_KO.indexOf(q.status) >= 0 || q.status === 'ERROR';
   return `<h2>Paiement Bancontact</h2>
     <div class="qrbox">
+      ${q.kind === 'ardoise' ? `<div class="small muted">Ardoise de ${esc(q.sel.c.clientName)}</div>` : ''}
       <div class="qrmontant">${euro(q.total != null ? q.total : q.vente.total)}</div>
       ${q.status === 'CREATING' ? '<div class="spinner"></div><p class="muted">Création du QR code…</p>'
         : q.img && !fini ? `<img class="qrimg" src="${esc(q.img)}" alt="QR code Bancontact" width="260" height="260">
@@ -368,6 +370,28 @@ function ouvrirArdoise(clientId) {
   const c = S.ardoises.find(x => x.clientId === clientId);
   S.ard.open = clientId; S.ard.payment = null; S.ard.selected = {};
   ventesVisibles(c).forEach(v => { S.ard.selected[v.id] = true; }); // toutes cochées par défaut
+  rafraichirArdoiseOuverte(); // la liste a pu changer sur un autre appareil
+}
+
+/** Recharge les ardoises sans fermer celle qui est ouverte ; signale ce qui a été ajouté ou réglé ailleurs. */
+async function rafraichirArdoiseOuverte(forcerMessage) {
+  const ouvert = S.ard.open;
+  const avant = S.ardoises && S.ardoises.find(x => x.clientId === ouvert);
+  const idsAvant = {};
+  if (avant) avant.sales.forEach(v => { idsAvant[v.id] = true; });
+  let d;
+  try { d = await api('ardoises'); } catch (e) { if (!erreurSession(e)) S.ard.error = ''; return; }
+  S.ardoises = d.ardoises;
+  if (S.data) { S.data.ardoises = {}; d.ardoises.forEach(c => { S.data.ardoises[c.clientId] = c.total; }); }
+  const apres = S.ardoises.find(x => x.clientId === ouvert);
+  if (S.ard.open !== ouvert) { render(); return; }
+  if (!apres) { S.ard.open = null; notifier('Cette ardoise vient d\'être réglée sur un autre appareil.', 'info'); render(); return; }
+  const nouvelles = ventesVisibles(apres).filter(v => !idsAvant[v.id]);
+  nouvelles.forEach(v => { S.ard.selected[v.id] = true; });
+  Object.keys(S.ard.selected).forEach(id => { if (!apres.sales.some(v => v.id === id)) delete S.ard.selected[id]; });
+  if (forcerMessage) notifier(forcerMessage, 'error'); // message du serveur (ex. « l'ardoise a changé : + Sweat 25 € »)
+  else if (nouvelles.length) notifier('Ardoise mise à jour : + ' + nouvelles.map(v => resumeLignes(v.lines) + ' ' + euro(v.total)).join(' ; '), 'warn');
+  render();
 }
 
 function selection() {
@@ -377,20 +401,47 @@ function selection() {
   return { c: c, ventes: ventes, total: Math.round(ventes.reduce((t, v) => t + v.total, 0) * 100) / 100 };
 }
 
-async function reglerArdoises() {
-  const sel = selection();
+async function reglerArdoises(opts) {
+  opts = opts || {};
+  const sel = opts.sel || selection();
   if (!sel.ventes.length || !S.ard.payment || S.ui.busy) return;
+  const seen = sel.c.sales.map(v => v.id); // tout ce que l'appareil affichait : le serveur refuse si l'ardoise a changé
+  if (!opts.bancontact && !opts.sansQr && S.data && S.data.qrDynamique && enLigne() && estPaiementQr(S.ard.payment)) return lancerQrArdoise(sel, seen);
   S.ui.busy = true; render();
   try {
-    const d = await api('settleArdoises', { saleIds: sel.ventes.map(v => v.id), payment_method: S.ard.payment });
+    const corps = { saleIds: sel.ventes.map(v => v.id), payment_method: S.ard.payment, seen: seen };
+    if (opts.bancontact) { corps.bancontact_payment_id = opts.bancontact.paymentId; corps.reference = opts.bancontact.reference; }
+    const d = await api('settleArdoises', corps);
     S.ui.busy = false; S.ard.open = null;
-    notifier('Ardoise de ' + sel.c.clientName + ' réglée : ' + euro(d.total) + ' en ' + S.ard.payment, 'ok');
+    const reste = (d.remaining || []).find(x => x.clientName === sel.c.clientName);
+    notifier((opts.bancontact ? '✓ Paiement Bancontact reçu · ' : '') + 'Ardoise de ' + sel.c.clientName + ' réglée : ' + euro(d.total) +
+      (reste ? ' · il reste ' + euro(reste.total) + ' sur son ardoise' : ''), reste ? 'warn' : 'ok');
     await chargerArdoises();
   } catch (e) {
     S.ui.busy = false;
     if (erreurSession(e)) return;
+    if (e.code === 'ARDOISE_CHANGED') { await rafraichirArdoiseOuverte(e.message); return; }
     notifier(e.code === 'NETWORK' ? 'Pas de réseau : règlement non enregistré. Réessayez quand le réseau revient.' : e.message, 'error');
+    render();
   }
+}
+
+async function lancerQrArdoise(sel, seen) {
+  arreterQr();
+  S.qr = { kind: 'ardoise', sel: sel, seen: seen, total: sel.total, status: 'CREATING', error: '' };
+  S.ui.modal = { type: 'qr' }; render();
+  try {
+    const d = await api('qrCreateArdoise', { saleIds: sel.ventes.map(v => v.id), seen: seen });
+    Object.assign(S.qr, { paymentId: d.paymentId, reference: d.reference, img: d.qr, total: d.total, status: d.status || 'PENDING',
+      fin: d.expiresAt ? Date.parse(d.expiresAt) : Date.now() + 120000 });
+    minuterieQr = setInterval(() => { if (S.ui.modal && S.ui.modal.type === 'qr') render(); }, 1000);
+    sondageQr = setInterval(sonderQr, 2500);
+  } catch (e) {
+    if (erreurSession(e)) { S.qr = null; return; }
+    if (e.code === 'ARDOISE_CHANGED') { S.qr = null; S.ui.modal = null; await rafraichirArdoiseOuverte(e.message); return; }
+    S.qr.status = 'ERROR'; S.qr.error = e.code === 'NETWORK' ? 'Pas de réseau : impossible de créer le QR.' : e.message;
+  }
+  render();
 }
 
 function resumeLignes(lines) {
@@ -486,7 +537,7 @@ function vueArdoises() {
           ${peutRegler ? `<div class="pay"><span class="small muted">Paiement du règlement</span>
             <div class="paygrid">${modes.map(m => `<button class="${S.ard.payment === m ? 'on' : ''}" data-act="ardpay" data-v="${esc(m)}">${esc(m)}</button>`).join('')}</div></div>
           <button class="btn primary big full" data-act="ardsettle" ${sel.ventes.length && S.ard.payment && !S.ui.busy && enLigne() ? '' : 'disabled'}>
-            ${S.ui.busy ? 'Enregistrement…' : !sel.ventes.length ? 'Cochez au moins une ardoise' : !S.ard.payment ? 'Choisissez le paiement' : 'Régler ' + euro(sel.total) + ' (' + sel.ventes.length + ' ardoise' + (sel.ventes.length > 1 ? 's' : '') + ')'}</button>
+            ${S.ui.busy ? 'Enregistrement…' : !sel.ventes.length ? 'Cochez au moins une ardoise' : !S.ard.payment ? 'Choisissez le paiement' : (S.data.qrDynamique && estPaiementQr(S.ard.payment) ? 'Afficher le QR Bancontact · ' : 'Régler ') + euro(sel.total) + ' (' + sel.ventes.length + ' ardoise' + (sel.ventes.length > 1 ? 's' : '') + ')'}</button>
           ${enLigne() ? '' : '<p class="small muted">Le règlement demande une connexion Internet.</p>'}` : '<p class="note warn">Le règlement des ardoises est réservé à un administrateur.</p>'}
         </div>` : ''}
       </div>`;
@@ -1690,8 +1741,9 @@ document.addEventListener('click', e => {
     case 'closemodal': S.ui.modal = null; break;
     case 'closemodal-bg': if (e.target === el && !(S.ui.modal && S.ui.modal.type === 'qr')) S.ui.modal = null; else return; break;
     case 'qrclose': fermerQr(true); break;
-    case 'qrretry': { const v2 = S.qr && S.qr.vente; fermerQr(true); if (v2) { delete v2.bancontact_payment_id; lancerQr(v2); } return; }
-    case 'qrmanual': fermerQr(true); validerVente({ sansQr: true }); return;
+    case 'qrretry': { const q2 = S.qr; fermerQr(true); if (q2 && q2.kind === 'ardoise') { lancerQrArdoise(q2.sel, q2.seen); return; }
+      const v2 = q2 && q2.vente; if (v2) { delete v2.bancontact_payment_id; lancerQr(v2); } return; }
+    case 'qrmanual': { const q3 = S.qr; fermerQr(true); if (q3 && q3.kind === 'ardoise') reglerArdoises({ sel: q3.sel, sansQr: true }); else validerVente({ sansQr: true }); return; }
   }
   render();
 });
