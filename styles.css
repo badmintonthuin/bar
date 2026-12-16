@@ -328,3 +328,6 @@ h3.section { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase;
 @media (max-width: 560px) { .prodrow { grid-template-columns: 1fr auto; } .prodsites { grid-column: 1 / -1; justify-content: flex-start; } }
 .prodsites .tag.grey { text-decoration: line-through; opacity: .7; }
 .field select:focus { outline: 2px solid var(--vert-2); outline-offset: 1px; }
+.dtchoix { display: flex; flex-wrap: wrap; gap: .4rem; margin: -.3rem 0 .8rem; }
+.qty.inv input { width: 6.5rem; text-align: center; }
+@media (max-width: 560px) { .seg.modes { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; } .seg.modes button { white-space: nowrap; } }

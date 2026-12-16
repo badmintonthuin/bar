@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.10.1';
+const VERSION = '0.11.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -397,9 +397,58 @@ function resumeLignes(lines) {
   return lines.map(l => l.quantity + '× ' + l.name).join(', ');
 }
 
+/* ---------------- Montant dû ajouté à la main (maillot du club…) ---------------- */
+
+function ouvrirDette() {
+  const d = aujourdhui();
+  S.dette = { clientId: '', search: '', amount: '', comm: '', date: d, location: lieuParDefaut(d) };
+  S.ui.modal = { type: 'dette' }; render();
+  setTimeout(() => { const i = document.getElementById('dt-search'); if (i) i.focus(); }, 0);
+}
+
+function vueDette() {
+  const f = S.dette, c = f.clientId ? (S.data.clients || []).find(x => x.id === f.clientId) : null;
+  const q = sansAccent(f.search);
+  const choix = !c && q.length >= 1 ? (S.data.clients || []).filter(x => sansAccent(x.name).indexOf(q) >= 0).slice(0, 6) : [];
+  return `<h2>Ajouter un montant dû</h2>
+    <p class="small muted">Pour une somme due au club en dehors du bar (maillot, cotisation d'un stage…). Elle s'ajoute à l'ardoise du client et se règle avec elle. Pas de stock, pas de chiffre d'affaires du bar.</p>
+    ${c ? `<div class="field"><span>Client</span><div class="row gap"><strong>${esc(c.name)}</strong><button class="link small" data-act="detteclient" data-id="">Changer</button></div></div>`
+      : `<label class="field"><span>Client</span><input id="dt-search" type="search" value="${esc(f.search)}" data-input="dt-search" placeholder="Rechercher un client…" autocomplete="off"></label>
+        <div class="dtchoix">${choix.map(x => `<button class="btn small" data-act="detteclient" data-id="${esc(x.id)}">${esc(x.name)}</button>`).join('')}</div>`}
+    <label class="field"><span>Montant (€)</span><input id="dt-amount" type="text" inputmode="decimal" value="${esc(f.amount)}" data-input="dt-amount" placeholder="ex. 35" autocomplete="off"></label>
+    <label class="field"><span>Communication <em>(obligatoire)</em></span><input id="dt-comm" type="text" maxlength="120" value="${esc(f.comm)}" data-input="dt-comm" placeholder="ex. Maillot du club taille M" autocomplete="off"></label>
+    <div class="grid2"><label class="field"><span>Date</span><input id="dt-date" type="date" value="${esc(f.date)}" data-change="dtdate"></label>
+      <div class="field"><span>Lieu</span><div class="seg">${LIEUX.map(l => `<button class="${f.location === l ? 'on' : ''}" data-act="detteloc" data-v="${l}">${l}</button>`).join('')}</div></div></div>
+    <div class="row end gap"><button class="btn ghost" data-act="closemodal">Annuler</button>
+      <button class="btn primary" data-act="dettesave" ${S.ui.busy ? 'disabled' : ''}>${S.ui.busy ? 'Enregistrement…' : 'Ajouter à l\'ardoise'}</button></div>`;
+}
+
+async function enregistrerDette() {
+  const f = S.dette;
+  if (!f || S.ui.busy) return;
+  const montant = Number(String(f.amount).trim().replace(',', '.'));
+  if (!f.clientId) return notifier('Choisissez le client', 'error');
+  if (!(montant > 0)) return notifier('Indiquez un montant', 'error');
+  if (String(f.comm).trim().length < 3) return notifier('La communication est obligatoire (ex. « Maillot du club taille M »)', 'error');
+  if (!enLigne()) return notifier('Pas de réseau : rien n\'a été enregistré.', 'error');
+  S.ui.busy = true; render();
+  try {
+    const d = await api('addDebt', { debt: { id: idVente(), client_id: f.clientId, amount: String(montant), communication: f.comm, date: f.date, location: f.location } });
+    S.ui.modal = null; S.dette = null; S.ui.busy = false;
+    notifier('Montant dû ajouté : ' + euro(d.total), 'ok');
+    chargerArdoises(); charger(true);
+  } catch (e) {
+    S.ui.busy = false;
+    if (!erreurSession(e)) notifier(e.code === 'NETWORK' ? 'Pas de réseau.' : e.message, 'error');
+    render();
+  }
+}
+
 function vueArdoises() {
+  const dette = S.data.permissions && S.data.permissions.montantsDus;
   const titre = `<div class="pagehead"><button class="btn ghost small" data-act="home">← Menu</button><h2>Ardoises en cours</h2>
-    <button class="btn ghost small" data-act="reloadard" ${S.ard.loading ? 'disabled' : ''}>Actualiser</button></div>`;
+    <span class="row gap">${dette ? '<button class="btn primary small" data-act="detteouvrir">＋ Montant dû</button>' : ''}
+    <button class="btn ghost small" data-act="reloadard" ${S.ard.loading ? 'disabled' : ''}>Actualiser</button></span></div>`;
   if (S.ard.loading && !S.ardoises) return titre + '<div class="spinner"></div>';
   if (S.ard.error && !S.ardoises) return titre + `<div class="card"><p class="note error">${esc(S.ard.error)}</p><button class="btn primary" data-act="reloadard">Réessayer</button></div>`;
   const q = sansAccent(S.ard.search);
@@ -514,7 +563,8 @@ function vueHistorique() {
           <p class="small muted">Encodée par ${esc(v.seller)}</p>
           ${v.cancelled ? '<p class="note">Vente annulée (détail et motif éventuel dans l\'onglet Journal du Sheet).</p>'
             : modif ? `<div class="row gap wrap">
-                <button class="btn" data-act="histedit" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>✏️ Modifier</button>
+                ${v.lines.some(l => l.product_id === 'divers') ? '<span class="small muted">Montant dû ajouté à la main : pour le corriger, annulez-le puis ajoutez-en un nouveau.</span>'
+                  : `<button class="btn" data-act="histedit" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>✏️ Modifier</button>`}
                 <button class="btn danger" data-act="histcancel" data-id="${esc(v.id)}" ${enLigne() ? '' : 'disabled'}>Annuler la vente</button></div>`
             : '<p class="small muted">La modification des ventes est réservée à un administrateur.</p>'}
         </div>` : ''}
@@ -701,6 +751,7 @@ const LIBELLES_DROITS = {
   roles_reglement_ardoises: 'Régler une ardoise',
   roles_gestion_stock: 'Menu Stocks (état, livraisons, sorties, transferts)',
   roles_gestion_produits: 'Menu Produits (créer, modifier les prix, activer)',
+  roles_montants_dus: 'Ajouter un montant dû à la main (maillot…)',
 };
 
 async function chargerAcces() {
@@ -817,6 +868,7 @@ const MODES_STOCK = {
   entree: { titre: 'Livraison', fait: 'Livraison enregistrée', bouton: 'Enregistrer la livraison', aide: 'ex. Livraison fournisseur X le 01/01/2027' },
   sortie: { titre: 'Sortie', fait: 'Sortie enregistrée', bouton: 'Enregistrer la sortie', aide: 'ex. casse, périmé, inventaire du 02/11/2026' },
   transfert: { titre: 'Transfert', fait: 'Transfert enregistré', bouton: 'Enregistrer le transfert', aide: 'ex. réassort pour le tournoi' },
+  inventaire: { titre: 'Inventaire', fait: 'Inventaire enregistré', bouton: 'Valider l\'inventaire', aide: 'ex. inventaire de fin de mois' },
 };
 
 function peutGererProduits() { return !!(S.data && S.data.permissions && S.data.permissions.gererProduits); }
@@ -959,6 +1011,8 @@ function ouvrirStock() {
 }
 
 function lignesStock() {
+  if (S.st.mode === 'inventaire') return Object.keys(S.st.counts || {}).filter(pid => produit(pid))
+    .map(pid => ({ p: produit(pid), q: S.st.counts[pid], ecart: S.st.counts[pid] - stockLieu(pid, S.st.location).qte }));
   return Object.keys(S.st.items).filter(pid => S.st.items[pid] > 0 && produit(pid))
     .map(pid => ({ p: produit(pid), q: S.st.items[pid] }));
 }
@@ -970,14 +1024,16 @@ async function enregistrerStock() {
     id: 'mv_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
     date: S.st.date, mode: S.st.mode, comment: S.st.comment,
     location: S.st.location, from: S.st.from, to: S.st.to,
-    lines: lignes.map(l => ({ product_id: l.p.id, quantity: l.q })),
+    lines: lignes.map(l => S.st.mode === 'inventaire' ? { product_id: l.p.id, counted: l.q } : { product_id: l.p.id, quantity: l.q }),
   };
+  if (m.mode === 'inventaire' && !confirm('Valider l\'inventaire de ' + m.location + ' ?\n\n' + lignes.length + ' produit(s) compté(s). Le stock de ces produits sera remplacé par les quantités comptées.')) return;
   S.ui.busy = true; render();
   try {
     const d = await api('stockMovement', { movement: m });
     S.data.stock = d.stock; S.envoyees = []; ecrire(K.cache, S.data);
-    S.st.items = {}; S.st.comment = ''; S.ui.busy = false;
-    notifier(MODES_STOCK[m.mode].fait + ' : ' + lignes.length + ' produit' + (lignes.length > 1 ? 's' : ''), 'ok');
+    S.st.items = {}; S.st.counts = {}; S.st.comment = ''; S.ui.busy = false;
+    notifier(m.mode === 'inventaire' ? 'Inventaire enregistré : ' + d.counted + ' produit(s) compté(s), ' + d.corrected + ' écart(s) corrigé(s)'
+      : MODES_STOCK[m.mode].fait + ' : ' + lignes.length + ' produit' + (lignes.length > 1 ? 's' : ''), 'ok');
   } catch (e) {
     S.ui.busy = false;
     if (erreurSession(e)) return;
@@ -1052,11 +1108,19 @@ function vueSaisieStock() {
       </div>
       <label class="field"><span>Commentaire <em>(facultatif)</em></span><input id="st-comment" value="${esc(S.st.comment)}" data-input="stcomment" maxlength="200" autocomplete="off" placeholder="${esc(info.aide)}"></label>
     </div>
-    ${lignes.length ? `<div class="card recap"><div class="row gap"><strong>Votre saisie</strong><button class="link danger" data-act="stclear">Vider</button></div>
+    ${m === 'inventaire' ? `<p class="note">Comptez les produits présents à <strong>${esc(S.st.location)}</strong> et tapez la quantité trouvée. Un produit laissé vide n'est pas modifié. À la validation, le stock de chaque produit compté devient la quantité comptée et l'écart est noté « Inventaire ».</p>` : ''}
+    ${lignes.length && m === 'inventaire' ? `<div class="card recap"><div class="row gap"><strong>${lignes.length} produit(s) compté(s) · ${lignes.filter(l => l.ecart).length} écart(s)</strong><button class="link danger" data-act="stclear">Vider</button></div>
+      <p>${lignes.filter(l => l.ecart).map(l => `<span class="chip">${esc(l.p.name)} : <strong>${l.ecart > 0 ? '+' : '−'}${Math.abs(l.ecart)}</strong></span>`).join(' ') || '<span class="muted small">Aucun écart pour l\'instant.</span>'}</p></div>` : ''}
+    ${lignes.length && m !== 'inventaire' ? `<div class="card recap"><div class="row gap"><strong>Votre saisie</strong><button class="link danger" data-act="stclear">Vider</button></div>
       <p>${lignes.map(l => { const res = m === 'entree' ? null : stockLieu(l.p.id, lieuAffiche).qte - l.q;
         return `<span class="chip">${esc(l.p.name)} : <strong>${m === 'entree' ? '+' : '−'}${l.q}</strong>${res !== null && res < 0 ? ' <span class="error-text">(stock négatif)</span>' : ''}</span>`; }).join(' ')}</p></div>` : ''}
     ${filtresProduits('', lieuxConcernes)}
     <div class="stlist">${produitsFiltres(lieuxConcernes).map(p => { const q = S.st.items[p.id] || 0, s = stockLieu(p.id, lieuAffiche);
+      if (m === 'inventaire') {
+        const c = (S.st.counts || {})[p.id], compte = c !== undefined, ecart = compte ? c - s.qte : 0;
+        return `<div class="strow ${compte ? 'in' : ''}"><div><strong>${esc(p.name)} ${marqueInactif(p, lieuxConcernes)}</strong><span class="small muted">Système : ${s.qte}${compte ? ' · <strong class="' + (ecart ? 'error-text' : '') + '">' + (ecart ? 'écart ' + (ecart > 0 ? '+' : '−') + Math.abs(ecart) : 'pas d\'écart ✓') + '</strong>' : ''}</span></div>
+          <div class="qty inv"><input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" id="stq-${esc(p.id)}" data-stq="${esc(p.id)}" value="${compte ? c : ''}" placeholder="compté" autocomplete="off" aria-label="Quantité comptée"></div></div>`;
+      }
       return `<div class="strow ${q ? 'in' : ''}"><div><strong>${esc(p.name)} ${marqueInactif(p, lieuxConcernes)}</strong><span class="small ${s.bas ? 'error-text' : 'muted'}">Stock ${esc(lieuAffiche)} : ${s.qte}</span></div>
         <div class="qty"><button data-act="stminus" data-id="${esc(p.id)}" ${q ? '' : 'disabled'} aria-label="Moins">−</button>
         <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" id="stq-${esc(p.id)}" data-stq="${esc(p.id)}" value="${q || ''}" placeholder="0" autocomplete="off">
@@ -1480,6 +1544,8 @@ function vueModal() {
       <p class="small muted">Cela peut prendre une minute. Ne fermez pas l'application.</p>
       <div class="row end gap"><button class="btn ghost" data-act="closemodal" ${S.ui.busy ? 'disabled' : ''}>Retour</button>
       <button class="btn primary" data-act="seasongo" ${S.ui.busy || !m.start || m.start > max || (i && i.debut && m.start <= i.debut) ? 'disabled' : ''}>${S.ui.busy ? 'Création en cours…' : 'Créer la saison du ' + (m.start ? dateFr(m.start) : '…')}</button></div>`;
+  } else if (m.type === 'dette') {
+    c = vueDette();
   } else if (m.type === 'produit') {
     c = vueFormProduit();
   } else if (m.type === 'install') {
@@ -1542,6 +1608,10 @@ document.addEventListener('click', e => {
     case 'clearclient': S.sale.clientId = null; sauverVente(); break;
     case 'newclient': S.ui.modal = { type: 'newclient', name: S.ui.clientSearch }; render(); setTimeout(() => { const i = document.getElementById('f-newclient'); if (i) i.focus(); }, 0); return;
     case 'createclient': creerClient(S.ui.modal.name); return;
+    case 'detteouvrir': ouvrirDette(); return;
+    case 'detteclient': S.dette.clientId = id; S.dette.search = ''; break;
+    case 'detteloc': S.dette.location = v; break;
+    case 'dettesave': enregistrerDette(); return;
     case 'produits': S.view = 'produits'; window.scrollTo(0, 0); render(); chargerProduits(); return;
     case 'reloadprod': chargerProduits(); return;
     case 'prodnew': ouvrirProduit(null); return;
@@ -1589,12 +1659,12 @@ document.addEventListener('click', e => {
     case 'stcat': S.st.cat = v; S.st.search = ''; break;
     case 'stinactifs': S.st.inactifs = !S.st.inactifs; break;
     case 'stalertes': S.st.alertes = !S.st.alertes; break;
-    case 'stmode': S.st.mode = v; break;
-    case 'stloc': S.st.location = v; break;
+    case 'stmode': if (S.st.mode !== v && (v === 'inventaire' || S.st.mode === 'inventaire')) { S.st.items = {}; S.st.counts = {}; } S.st.mode = v; break;
+    case 'stloc': if (S.st.mode === 'inventaire' && S.st.location !== v) S.st.counts = {}; S.st.location = v; break;
     case 'stswap': { const f = S.st.from; S.st.from = S.st.to; S.st.to = f; break; }
     case 'stplus': S.st.items[id] = (S.st.items[id] || 0) + 1; break;
     case 'stminus': S.st.items[id] = Math.max(0, (S.st.items[id] || 0) - 1); if (!S.st.items[id]) delete S.st.items[id]; break;
-    case 'stclear': S.st.items = {}; break;
+    case 'stclear': S.st.items = {}; S.st.counts = {}; break;
     case 'stsave': enregistrerStock(); return;
     case 'ardoises': S.view = 'ardoises'; S.ard.open = null; window.scrollTo(0, 0); render(); chargerArdoises(); return;
     case 'reloadard': chargerArdoises(); return;
@@ -1636,6 +1706,11 @@ function surSaisie(e) {
     const propre = e.target.value.replace(/[^0-9]/g, '');
     if (propre !== e.target.value) e.target.value = propre; // chiffres uniquement
     const q = parseInt(propre, 10);
+    if (S.st.mode === 'inventaire') {
+      S.st.counts = S.st.counts || {};
+      if (propre === '') delete S.st.counts[e.target.dataset.stq]; else S.st.counts[e.target.dataset.stq] = Math.min(q, 100000);
+      render(); return;
+    }
     if (q > 0) S.st.items[e.target.dataset.stq] = Math.min(q, 100000); else delete S.st.items[e.target.dataset.stq];
     render(); return;
   }
@@ -1643,6 +1718,9 @@ function surSaisie(e) {
   if (!k) return;
   if (k === 'paykey') { S.conf.key = e.target.value; return; }
   if (k && k.indexOf('pf-') === 0) { if (S.prod.form) S.prod.form[k.slice(3)] = e.target.value; return; }
+  if (k === 'dt-search') { S.dette.search = e.target.value; render(); return; }
+  if (k === 'dt-amount') { S.dette.amount = e.target.value; return; }
+  if (k === 'dt-comm') { S.dette.comm = e.target.value; return; }
   if (k === 'prodsearch') { S.prod.search = e.target.value; render(); return; }
   if (k === 'modalUEmail') { S.ui.modal.email = e.target.value; return; }
   if (k === 'modalUName') { S.ui.modal.name = e.target.value; return; }
@@ -1661,6 +1739,10 @@ document.addEventListener('change', e => {
   if (e.target.dataset.droit) { majDroit(e.target.dataset.droit, e.target.dataset.role, e.target.checked); return; }
   if (e.target.dataset.change === 'seasonstart') { if (S.ui.modal) S.ui.modal.start = e.target.value; render(); return; }
   if (e.target.dataset.change === 'stdate' && e.target.value) { S.st.date = e.target.value; return; }
+  if (e.target.dataset.change === 'dtdate' && e.target.value && S.dette) {
+    S.dette.date = e.target.value; S.dette.location = lieuParDefaut(e.target.value);
+    document.querySelectorAll('[data-act=detteloc]').forEach(x => x.classList.toggle('on', x.dataset.v === S.dette.location)); return;
+  }
   if (e.target.dataset.ardcheck) { S.ard.selected[e.target.dataset.ardcheck] = e.target.checked; render(); return; }
   if (e.target.dataset.change === 'date' && e.target.value) {
     S.sale.date = e.target.value; S.sale.location = lieuParDefaut(e.target.value); sauverVente();
