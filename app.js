@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.11.1';
+const VERSION = '0.12.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -1772,7 +1772,49 @@ setInterval(() => { if (S.session && S.screen === 'main' && document.visibilityS
 
 /* ---------------- Démarrage ---------------- */
 
+/* ---------------- Bouton « retour » du téléphone ----------------
+ * Le bouton retour (ou le geste retour d'Android) recule d'un niveau dans l'application
+ * au lieu de la fermer : fenêtre → panier → étape de la vente → menu principal.
+ * Sur le menu principal, il faut appuyer deux fois pour quitter.
+ */
+let surLaBase = false, minuterieSortie = null;
+function gardeRetour() { surLaBase = false; clearTimeout(minuterieSortie); try { history.pushState({ bar: 'garde' }, ''); } catch (e) { /* navigateur ancien */ } }
+
+function reculerDUnNiveau() {
+  if (S.screen !== 'main') return false;
+  const m = S.ui.modal;
+  if (m) {
+    if (m.type === 'qr') fermerQr(true); else S.ui.modal = null;
+    return true;
+  }
+  if (S.ui.menuOpen) { S.ui.menuOpen = false; return true; }
+  if (S.ui.cartOpen) { S.ui.cartOpen = false; return true; }
+  if (S.view === 'sale') {
+    if (S.edit) { quitterModif('historique'); return true; }
+    if (S.sale.step === 'catalog') { S.sale.step = 'details'; sauverVente(); window.scrollTo(0, 0); return true; }
+  }
+  if (S.view === 'historique' && S.hist.open) { S.hist.open = null; return true; }
+  if (S.view === 'ardoises' && S.ard.open) { S.ard.open = null; return true; }
+  if (S.view === 'stock' && S.st.tab === 'saisie') { S.st.tab = 'etat'; window.scrollTo(0, 0); return true; }
+  if (S.view !== 'home') { S.view = 'home'; window.scrollTo(0, 0); return true; }
+  return false; // déjà sur le menu principal
+}
+
+window.addEventListener('popstate', () => {
+  if (reculerDUnNiveau()) { render(); gardeRetour(); return; }
+  if (S.screen !== 'main') return; // écran de connexion : comportement normal du téléphone
+  // Menu principal : on reste sur la dernière étape de l'historique ; un 2e appui (dans les 2,5 s) ferme l'application.
+  surLaBase = true;
+  notifier('Appuyez encore sur « retour » pour quitter', 'info');
+  clearTimeout(minuterieSortie);
+  minuterieSortie = setTimeout(() => { if (surLaBase) gardeRetour(); }, 2500);
+});
+// Toute action dans l'application remet la protection en place
+document.addEventListener('click', () => { if (surLaBase) gardeRetour(); }, true);
+
 (function demarrer() {
+  try { history.replaceState({ bar: 'base' }, ''); } catch (e) { /* rien */ }
+  gardeRetour();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   if (!CFG.API_URL || CFG.API_URL.indexOf('COLLER_ICI') === 0) { S.screen = 'config'; render(); return; }
   if (!S.session) { S.screen = 'login'; render(); return; }
