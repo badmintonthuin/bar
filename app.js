@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -36,7 +36,12 @@ const S = {
 };
 
 // Le vendredi, on est à Thuillies ; les autres jours, à Thuin.
+// La soirée du vendredi se prolonge : jusqu'au samedi 5h du matin, on reste à Thuillies.
 function lieuParDefaut(iso) {
+  if (iso === aujourdhui()) {
+    const n = new Date();
+    if (n.getDay() === 6 && n.getHours() < 5) return 'Thuillies';
+  }
   const [y, m, d] = String(iso).split('-').map(Number);
   return new Date(y, m - 1, d).getDay() === 5 ? 'Thuillies' : 'Thuin';
 }
