@@ -4,7 +4,7 @@
 'use strict';
 
 const CFG = window.BAR_CONFIG || {};
-const VERSION = '0.13.1';
+const VERSION = '0.14.0';
 const LIEUX = ['Thuin', 'Thuillies'];
 const K = { session: 'bar.session', cache: 'bar.cache', queue: 'bar.queue', failed: 'bar.failed', draft: 'bar.draft' };
 
@@ -36,12 +36,7 @@ const S = {
 };
 
 // Le vendredi, on est à Thuillies ; les autres jours, à Thuin.
-// La soirée du vendredi se prolonge : jusqu'au samedi 5h du matin, on reste à Thuillies.
 function lieuParDefaut(iso) {
-  if (iso === aujourdhui()) {
-    const n = new Date();
-    if (n.getDay() === 6 && n.getHours() < 5) return 'Thuillies';
-  }
   const [y, m, d] = String(iso).split('-').map(Number);
   return new Date(y, m - 1, d).getDay() === 5 ? 'Thuillies' : 'Thuin';
 }
@@ -54,7 +49,7 @@ function venteAuDemarrage() {
 }
 
 function nouvelleVente() {
-  const date = aujourdhui();
+  const date = jourDuBar();
   return {
     date: date,
     location: lieuParDefaut(date),
@@ -70,6 +65,18 @@ function nouvelleVente() {
 function lire(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
 function ecrire(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* stockage plein */ } }
 function aujourdhui() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+// « Journée du bar » : de 8h00 à 8h00 le lendemain. Avant 8h du matin, on est encore dans la soirée de la veille.
+function jourDuBar() {
+  const d = new Date(Date.now() - 8 * 3600000); // 8h = fin de la soirée
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function soireeEnCours(iso) { return iso === jourDuBar() && iso !== aujourdhui(); }
+const JOURS_FR = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+function noteSoiree(iso) {
+  if (!soireeEnCours(iso)) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  return `<p class="small note">🌙 Soirée du ${JOURS_FR[new Date(y, m - 1, d).getDay()]} ${dateFr(iso)} : après minuit, la vente compte pour la soirée (jusqu'à 8h).</p>`;
+}
 const fmtEuro = new Intl.NumberFormat('fr-BE', { style: 'currency', currency: 'EUR' });
 function euro(n) { return fmtEuro.format(n || 0); }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -456,7 +463,7 @@ function resumeLignes(lines) {
 /* ---------------- Montant dû ajouté à la main (maillot du club…) ---------------- */
 
 function ouvrirDette() {
-  const d = aujourdhui();
+  const d = jourDuBar();
   S.dette = { clientId: '', search: '', amount: '', comm: '', date: d, location: lieuParDefaut(d) };
   S.ui.modal = { type: 'dette' }; render();
   setTimeout(() => { const i = document.getElementById('dt-search'); if (i) i.focus(); }, 0);
@@ -1487,6 +1494,7 @@ function vueDetails() {
     <h2>Nouvelle vente</h2>
     <div class="grid2">
       <label class="field"><span>Date</span><input type="date" id="f-date" value="${esc(S.sale.date)}" data-change="date"></label>
+      ${S.edit ? '' : noteSoiree(S.sale.date)}
       <div class="field"><span>Lieu</span><div class="seg">
         ${LIEUX.map(l => `<button class="${S.sale.location === l ? 'on' : ''}" data-act="loc" data-v="${l}">${l}</button>`).join('')}
       </div></div>
